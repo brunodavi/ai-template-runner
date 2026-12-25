@@ -119,6 +119,20 @@ throwing. The exit-code contract lives in `cli.py`: stdout stays clean for
 pipes, PASS/FAIL goes to stderr, exit `1` on any failure — so templates are
 safe to use as build steps.
 
+### Diagnostics go to stderr via the stdlib logger
+
+`cli.py::_configure_logging` attaches a single `StreamHandler(sys.stderr)`
+to the package logger on every `cli()` call, formats one line as
+`%(levelname)-8s %(name)s: %(message)s` (no timestamp), and picks the level
+from `--quiet` (`ERROR`; default `INFO`; `--debug` belongs to the debug/dry-run
+feature). Modules log with `logging.getLogger(__name__)`; the handler is
+rebuilt per call so tests that redirect stderr capture the lines and repeated
+runs never duplicate handlers. Useful output stays raw: prompts, response and
+summary on stdout, PASS/FAIL and usage errors on stderr. Logs never carry
+prompt or response content. A rebuilt `[memory]` index logs
+`indexing <collection>: N file(s), M chunk(s) ... done` at INFO; an up-to-date
+index logs at DEBUG only.
+
 ### One provider, one URL
 
 `providers.py::llamacpp` posts an OpenAI-ish chat payload to any endpoint
