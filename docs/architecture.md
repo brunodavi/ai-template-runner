@@ -123,9 +123,10 @@ safe to use as build steps.
 
 `cli.py::_configure_logging` attaches a single `StreamHandler(sys.stderr)`
 to the package logger on every `cli()` call, formats one line as
-`%(levelname)-8s %(name)s: %(message)s` (no timestamp), and picks the level
-from `--quiet` (`ERROR`; default `INFO`; `--debug` belongs to the debug/dry-run
-feature). Modules log with `logging.getLogger(__name__)`; the handler is
+`%(levelname)-8s %(name)s: %(message)s` (no timestamp), and picks the level:
+default `INFO`, `--quiet` -> `ERROR`, `--verbose` -> `DEBUG` (the two flags are
+mutually exclusive; structured `--debug`/`--dry-run` inspection belongs to a
+separate feature). Modules log with `logging.getLogger(__name__)`; the handler is
 rebuilt per call so tests that redirect stderr capture the lines and repeated
 runs never duplicate handlers. Useful output stays raw: prompts, response and
 summary on stdout, PASS/FAIL and usage errors on stderr. Logs never carry

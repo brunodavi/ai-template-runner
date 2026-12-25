@@ -59,6 +59,7 @@ Requires Python 3.12+. The CLI is `ait` (or `ai-template-runner`); the package h
 ```bash
 ait run examples/features/full.md "What is Python?"
 ait run examples/features/full.md "What is Python?" --quiet
+ait run examples/features/full.md "What is Python?" --verbose
 ait run examples/simulation/conventional-commits/feat.md --test
 ait run "examples/features/*.md"                      # batch: quoted glob runs every template
 ait run examples/features/args.md first second        # positional args fill {1}, {2}...
@@ -68,10 +69,11 @@ ait run --help
 ```
 
 - `-q` / `--quiet`: display only the AI response (stdout stays clean for pipes).
+- `-v` / `--verbose`: also log diagnostics at `DEBUG` level on stderr (mutually exclusive with `--quiet`).
 - `-t` / `--test`: validate the response against the template's `[test]` table. PASS/FAIL lines go to stderr and the exit code is 1 when any check fails.
 - `--fail-fast`: with a batch and `--test`, stop at the first template with a FAIL.
 
-Diagnostics (skipped-file warnings, per-template errors, `[memory]` indexing progress) are logged to stderr via the stdlib `logging` in `LEVEL     module: message` format, so stdout keeps only the run output. The default level is `INFO`; `--quiet` raises it to `ERROR`. PASS/FAIL lines and usage errors remain plain stderr lines.
+Diagnostics (skipped-file warnings, per-template errors, `[memory]` indexing progress) are logged to stderr via the stdlib `logging` in `LEVEL     module: message` format, so stdout keeps only the run output. The default level is `INFO`; `--verbose` lowers it to `DEBUG`; `--quiet` raises it to `ERROR`. PASS/FAIL lines and usage errors remain plain stderr lines.
 
 The template argument is always resolved the same way: an existing file is used directly (absolute or relative), and anything else is matched as a glob pattern relative to the current directory (`**` recursion works). A batch runs every match in sorted order; files that do not start with the ` ```toml ` configuration block are skipped with a warning on stderr (suppressed under `-q`). One resolved file that is not a template is a usage error.
 
