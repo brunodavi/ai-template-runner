@@ -678,7 +678,8 @@ class TestCliRunTemplates(TestCase):
         with redirect_stdout(stdout), redirect_stderr(stderr):
             cli(['run', f'{directory}/*.md'])
 
-        self.assertIn('warning: skipped readme.md (not a template)', stderr.getvalue())
+        self.assertIn('WARNING', stderr.getvalue())
+        self.assertIn('skipped readme.md (not a template)', stderr.getvalue())
         self.assertIn('prompt a', stdout.getvalue())
 
     @patch('src.ai_template_runner.providers.post_json')
@@ -803,7 +804,7 @@ class TestCliMemory(TestCase):
 
         output = StringIO()
 
-        with redirect_stdout(output):
+        with redirect_stdout(output), redirect_stderr(StringIO()):
             cli(['run', get_template('memory'), 'offline runner'])
 
         # chunk batch + query embedding + chat
@@ -826,14 +827,126 @@ class TestCliMemory(TestCase):
     ):
         mock_post_json.side_effect = memory_post_json
 
-        with redirect_stdout(StringIO()):
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             cli(['run', get_template('memory'), 'offline runner'])
 
         after_build = mock_post_json.call_count  # chunk batch + query + chat
         self.assertEqual(after_build, 3)
 
-        with redirect_stdout(StringIO()):
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             cli(['run', get_template('memory'), 'offline runner'])
 
         # the fingerprint still matches, so only the query and the chat run
         self.assertEqual(mock_post_json.call_count, after_build + 2)
+
+
+class TestCliLogging(TestCase):
+    def setUp(self):
+        (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
+
+    def setup_dir(self, files: dict[str, str]) -> Path:
+        from tempfile import TemporaryDirectory
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        for name, content in files.items():
+            (Path(tmp.name) / name).write_text(content)
+
+        return Path(tmp.name)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_skipped_warning_is_logged_once_per_run(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.return_value = make_post_json()
+
+        directory = self.setup_dir(
+            {
+                'readme.md': '# just documentation, no toml block',
+                'a.md': '\n'.join(PROVIDER_BLOCK + ['---', 'prompt a']),
+            }
+        )
+
+        stderr = StringIO()
+
+        with redirect_stdout(StringIO()), redirect_stderr(stderr):
+            cli(['run', f'{directory}/*.md'])
+            cli(['run', f'{directory}/*.md'])
+
+        self.assertIn('WARNING', stderr.getvalue())
+        self.assertIn('ai_template_runner.cli:', stderr.getvalue())
+        self.assertEqual(
+            stderr.getvalue().count('skipped readme.md (not a template)'),
+            2,
+        )
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_diagnostics_never_leak_useful_output_to_stderr(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.return_value = make_post_json()
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('hello')])
+
+        self.assertIn('Hello', stdout.getvalue())
+        self.assertIn('TESTING', stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_index_build_logs_info_on_stderr(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('memory'), 'offline runner'])
+
+        self.assertIn('INFO', stderr.getvalue())
+        self.assertIn(
+            'indexing notes: 1 file(s), 2 chunk(s) ... done',
+            stderr.getvalue(),
+        )
+        self.assertNotIn('TESTING', stderr.getvalue())
+        self.assertIn('TESTING', stdout.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_index_reuse_logs_nothing_at_info(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        first_stderr = StringIO()
+        with redirect_stdout(StringIO()), redirect_stderr(first_stderr):
+            cli(['run', get_template('memory'), 'offline runner'])
+
+        second_stderr = StringIO()
+        with redirect_stdout(StringIO()), redirect_stderr(second_stderr):
+            cli(['run', get_template('memory'), 'offline runner'])
+
+        self.assertIn('indexing notes', first_stderr.getvalue())
+        self.assertEqual(second_stderr.getvalue(), '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_quiet_suppresses_info_logs(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('memory'), 'offline runner', '-q'])
+
+        self.assertEqual(stdout.getvalue(), 'TESTING\n')
+        self.assertEqual(stderr.getvalue(), '')
