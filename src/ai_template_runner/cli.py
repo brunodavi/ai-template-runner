@@ -21,8 +21,8 @@ LOG_FORMAT = '%(levelname)-8s %(name)s: %(message)s'
 def _configure_logging(level: int = logging.INFO) -> None:
     """Route the package diagnostics to the current stderr.
 
-    Called from cli() so --quiet can pick the level and tests that
-    redirect stderr capture the log lines; handlers are rebuilt on
+    Called from cli() so --quiet/--verbose can pick the level and tests
+    that redirect stderr capture the log lines; handlers are rebuilt on
     every call (tests call cli() repeatedly inside redirect_stderr).
     """
     package_logger = logging.getLogger(__package__)
@@ -103,10 +103,18 @@ def cli(argv: list[str] = None):
         "alias of {1}; use -- to pass values that start with '-')",
     )
 
-    run.add_argument(
+    verbosity = run.add_mutually_exclusive_group()
+
+    verbosity.add_argument(
         "-q", "--quiet",
         action="store_true",
         help="Show only the AI response",
+    )
+
+    verbosity.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Also log diagnostics at DEBUG level (on stderr)",
     )
 
     run.add_argument(
@@ -148,7 +156,14 @@ def cli(argv: list[str] = None):
     args = run.parse_intermixed_args(argv_left)
     args.rest.extend(verbatim)
 
-    _configure_logging(logging.ERROR if args.quiet else logging.INFO)
+    if args.verbose:
+        log_level = logging.DEBUG
+    elif args.quiet:
+        log_level = logging.ERROR
+    else:
+        log_level = logging.INFO
+
+    _configure_logging(log_level)
 
     template_token = args.template
     rest = args.rest
