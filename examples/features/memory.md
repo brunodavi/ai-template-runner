@@ -2,8 +2,6 @@
 extends = '../base.md'
 
 [memory]
-base_url = 'http://localhost:8081/v1/embeddings'
-model = 'nomic-embed-text'
 source = 'memory-notes.txt'
 db = 'memory.db'
 chunk_size = 120

@@ -162,7 +162,11 @@ def process_template(template_path: Path) -> Template:
              "Provider 'base_url' and 'model' are required"
         )
 
-    memory = build_memory(memory_config or None)
+    has_collections = any(
+        isinstance(value, dict) and key != 'extras'
+        for key, value in memory_config.items()
+    )
+    memory = build_memory(memory_config) if has_collections else None
 
     if memory is not None:
         for collection in memory.collections.values():

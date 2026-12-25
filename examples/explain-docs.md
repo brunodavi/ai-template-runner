@@ -7,8 +7,6 @@ max_tokens = 300
 repeat_penalty = 1.15
 
 [memory]
-base_url = 'http://localhost:8081/v1/embeddings'
-model = 'all-minilm'
 query = '{cmd.english}'
 chunk_size = 600
 chunk_overlap = 120
