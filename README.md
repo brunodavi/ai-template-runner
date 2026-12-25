@@ -302,7 +302,7 @@ and [`docs/maintenance.md`](docs/maintenance.md) (release routine for maintainer
 git clone https://github.com/brunodavi/ai-template-runner.git
 cd ai-template-runner
 uv sync
-uv pip install -e .
+uv tool install -e .
 ```
 
 Editable installation (`-e .`) lets you run `ait` directly while developing, so source changes are available without reinstalling.

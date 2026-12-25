@@ -14,7 +14,7 @@
 
 - Run all tests: `uv run python -m unittest` (must run from repo root — tests import `src.ai_template_runner...` and `test.helpers`, which only resolve from the root).
 - Run one test: `uv run python -m unittest test.test_process_prompt.TestProcessSystemPrompt.test_system_prompt_with_cmd`
-- Setup after cloning: `uv sync && uv pip install -e .` (makes the `ait` CLI available).
+- Setup after cloning: `uv sync && uv tool install -e .` (makes the `ait` CLI available).
 - Runtime floor is 3.12 (CI matrix: 3.12/3.13/3.14). `.python-version` pins
   3.14 for dev; use `uv run` (never bare `python`) so the right interpreter
   and editable install are used.
