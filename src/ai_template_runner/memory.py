@@ -14,6 +14,7 @@ from glob import glob
 from array import array
 from hashlib import sha256
 from json import dumps as json_dumps
+import logging
 import math
 from pathlib import Path
 import re
@@ -27,6 +28,8 @@ from .models.memory import Memory, MemoryCollection, MemoryEmbedder
 
 CHUNK_JOIN = '\n'
 CONTEXT_JOIN = '\n\n'
+
+logger = logging.getLogger(__name__)
 
 
 def chunk_text(
@@ -494,6 +497,15 @@ class MemorySession:
                     (source, idx, text, vector)
                     for (source, idx, text), vector in zip(rows, vectors)
                 ])
+
+                logger.info(
+                    'indexing %s: %d file(s), %d chunk(s) ... done',
+                    collection.name,
+                    len(sources),
+                    len(rows),
+                )
+            else:
+                logger.debug('index up to date: %s', collection.name)
 
             query_text = self._interpolate_query(collection)
             query_vector = embed_texts(self._memory.embedder, [query_text])[0]

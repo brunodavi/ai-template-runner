@@ -1,5 +1,6 @@
 import glob
 from argparse import ArgumentParser
+import logging
 from pathlib import Path
 import sys
 
@@ -12,6 +13,28 @@ from .processor import (
 from .providers import llamacpp
 from .checks import run_checks
 from .output import render_out
+
+logger = logging.getLogger(__name__)
+LOG_FORMAT = '%(levelname)-8s %(name)s: %(message)s'
+
+
+def _configure_logging(level: int = logging.INFO) -> None:
+    """Route the package diagnostics to the current stderr.
+
+    Called from cli() so --quiet can pick the level and tests that
+    redirect stderr capture the log lines; handlers are rebuilt on
+    every call (tests call cli() repeatedly inside redirect_stderr).
+    """
+    package_logger = logging.getLogger(__package__)
+    package_logger.setLevel(level)
+    package_logger.propagate = False
+
+    for handler in list(package_logger.handlers):
+        package_logger.removeHandler(handler)
+
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    package_logger.addHandler(handler)
 
 
 def _usage_error(message: str):
@@ -125,6 +148,8 @@ def cli(argv: list[str] = None):
     args = run.parse_intermixed_args(argv_left)
     args.rest.extend(verbatim)
 
+    _configure_logging(logging.ERROR if args.quiet else logging.INFO)
+
     template_token = args.template
     rest = args.rest
     question = rest[0] if rest else ""
@@ -144,12 +169,8 @@ def cli(argv: list[str] = None):
                 f"(missing ```toml block): {templates[0]}"
             )
 
-        if not args.quiet:
-            for path in broken:
-                print(
-                    f"warning: skipped {path.name} (not a template)",
-                    file=sys.stderr,
-                )
+        for path in broken:
+            logger.warning('skipped %s (not a template)', path.name)
 
         templates = [path for path in templates if path not in broken]
 
@@ -196,11 +217,11 @@ def cli(argv: list[str] = None):
                     if not result.passed:
                         failed += 1
         except (ValueError, OSError, KeyError) as error:
-            print(f"error: {template_path.name}: {error}", file=sys.stderr)
+            logger.error('%s: %s', template_path.name, error)
             failed += 1
 
         if args.fail_fast and failed:
-            print("fail-fast: stopping batch", file=sys.stderr)
+            logger.warning('fail-fast: stopping batch')
             break
 
     if not args.quiet and len(templates) > 1:
