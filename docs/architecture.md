@@ -70,6 +70,10 @@ Config merge (`merge_configs`) is recursive per table level with child-wins
 semantics; prompts fall back to the parent only when the child prompt is empty.
 This asymmetry (values merge, empty strings fall back) is what makes "question
 specializations" possible: one `base.md` prompt chain, many one-line children.
+The same inheritance carries shared connections: `base.md` can declare
+`[provider]` and `[memory]` `base_url`/`model` defaults, children only override
+the model or add collections, and an inherited `[memory]` with no collection
+stays inactive instead of requiring memory on every template.
 
 ### `[[out.<method>]]` headers are numbered before parsing
 

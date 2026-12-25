@@ -157,8 +157,8 @@ retrieval runs only when the placeholder is actually interpolated, and once per 
 
 ```toml
 [memory]
-base_url = 'http://localhost:8081/v1/embeddings'   # full endpoint URL, like [provider]
-model = 'nomic-embed-text'
+base_url = 'http://localhost:8080/v1/embeddings'   # full endpoint URL, like [provider]
+model = 'all-minilm'
 source = 'notes/notes.md'     # data file: literal path or glob, relative to the template file
 db = 'notes/memory.db'        # sqlite index; omitted, one is created next to the first source
 query = '{question}'          # default question for the collections (placeholders allowed)
@@ -196,9 +196,14 @@ How the retrieval works:
 - The collection `query` interpolates the same slots as the prompts (`{question}`, `{0}`,
   `{1}...`) before embedding, and the result places like a `Smart` value: `{memory.notes:strip}`
   and `{memory.notes[:500]}` work like any other placeholder.
-- `[memory.<name>]` tables participate in `extends` inheritance like every other config table.
+- `[memory]` settings and `[memory.<name>]` tables participate in `extends` inheritance like
+  every other config table. A shared base template can carry the connection (`base_url`, `model`)
+  while children only declare their collections or override the model; an inherited `[memory]`
+  block with no collection stays inactive.
 - Point `base_url` at any OpenAI-compatible `/v1/embeddings` endpoint (llama.cpp server,
-  Ollama, LM Studio, ...). See [`examples/features/memory.md`](examples/features/memory.md).
+  Ollama, LM Studio, ...). It can share the same host and port as `[provider]` — for example a
+  router serving `/v1/chat/completions` and `/v1/embeddings` on one port. See
+  [`examples/features/memory.md`](examples/features/memory.md).
 
 Chunk behavior in practice, measured with real notes and a MiniLM-class
 embedding model (single-run evidence, phone CPU):
