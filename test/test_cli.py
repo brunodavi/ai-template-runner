@@ -950,3 +950,31 @@ class TestCliLogging(TestCase):
 
         self.assertEqual(stdout.getvalue(), 'TESTING\n')
         self.assertEqual(stderr.getvalue(), '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_verbose_logs_debug_index_reuse(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            cli(['run', get_template('memory'), 'offline runner'])
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('memory'), 'offline runner', '--verbose'])
+
+        self.assertIn('DEBUG', stderr.getvalue())
+        self.assertIn('index up to date: notes', stderr.getvalue())
+        self.assertIn('TESTING', stdout.getvalue())
+
+    def test_verbose_and_quiet_are_mutually_exclusive(self):
+        stderr = StringIO()
+
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['run', get_template('hello'), '-q', '--verbose'])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn('not allowed with argument', stderr.getvalue())
