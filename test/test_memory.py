@@ -742,6 +742,76 @@ class TestProcessorMemory(TestCase):
         self.assertEqual(collection.max_chars, 10)
         self.assertEqual(collection.top_k, 1)
 
+    def test_child_without_collection_ignores_inherited_memory_connection(self):
+        self.write_template('base.md',
+            '```toml',
+            '[provider]',
+            'base_url = "http://localhost:8080/v1/chat/completions"',
+            'model = "test-model"',
+            '[memory]',
+            'base_url = "http://localhost:8080/v1/embeddings"',
+            'model = "all-minilm"',
+            '```',
+            'base prompt',
+        )
+        child = self.write_template('child.md',
+            '```toml',
+            'extends = "base.md"',
+            '```',
+            'child prompt',
+        )
+
+        template = process_template(child)
+
+        self.assertIsNone(template.memory)
+
+    def test_child_collection_inherits_base_memory_connection(self):
+        self.root.joinpath(NOTES_DIR).mkdir(exist_ok=True)
+        (self.root / NOTES_FILE).write_text(NOTES_TEXT)
+        self.write_template('base.md',
+            '```toml',
+            '[provider]',
+            'base_url = "http://localhost:8080/v1/chat/completions"',
+            'model = "test-model"',
+            '[memory]',
+            'base_url = "http://localhost:8080/v1/embeddings"',
+            'model = "all-minilm"',
+            '```',
+            'base prompt',
+        )
+        child = self.write_template('child.md',
+            '```toml',
+            'extends = "base.md"',
+            '[memory]',
+            'source = "notes/task-notes.md"',
+            '[memory.notes]',
+            '```',
+            'Child prompt: {memory.notes}',
+        )
+
+        template = process_template(child)
+
+        self.assertEqual(
+            template.memory.embedder.base_url,
+            'http://localhost:8080/v1/embeddings',
+        )
+        self.assertEqual(template.memory.embedder.model, 'all-minilm')
+        self.assertEqual(template.memory.collections['notes'].source, NOTES_FILE)
+
+    def test_examples_inherit_the_shared_memory_connection_from_base(self):
+        root = Path(__file__).resolve().parents[1]
+
+        base = process_template(root / 'examples' / 'base.md')
+        self.assertIsNone(base.memory)
+
+        for name in ('explain-docs.md', 'features/memory.md'):
+            template = process_template(root / 'examples' / name)
+            self.assertEqual(
+                template.memory.embedder.base_url,
+                'http://localhost:8080/v1/embeddings',
+            )
+            self.assertEqual(template.memory.embedder.model, 'all-minilm')
+
 
 class TestMemorySession(TestCase):
     def setUp(self):

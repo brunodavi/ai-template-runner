@@ -810,6 +810,14 @@ class TestCliMemory(TestCase):
         # chunk batch + query embedding + chat
         self.assertEqual(mock_post_json.call_count, 3)
 
+        self.assertEqual(
+            mock_post_json.call_args_list[0].args[0],
+            'http://localhost:8080/v1/embeddings',
+        )
+        self.assertEqual(
+            mock_post_json.call_args_list[0].args[1]['model'],
+            'all-minilm',
+        )
         chunk_input = mock_post_json.call_args_list[0].args[1]['input']
         query_input = mock_post_json.call_args_list[1].args[1]['input']
         self.assertEqual(len(chunk_input), 2)  # both notes in one batch
