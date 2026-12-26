@@ -60,8 +60,8 @@ Requires Python 3.12+. The CLI is `ait` (or `ai-template-runner`); the package h
 ait run examples/features/full.md "What is Python?"
 ait run examples/features/full.md "What is Python?" --quiet
 ait run examples/features/full.md "What is Python?" --verbose
-ait run examples/features/full.md "What is Python?" --dry-run
-ait run examples/features/full.md "What is Python?" --dry-run --verbose
+ait run examples/features/full.md "What is Python?" --print-prompt
+ait run examples/features/full.md "What is Python?" --print-prompt --verbose
 ait run examples/simulation/conventional-commits/feat.md --test
 ait run "examples/features/*.md"                      # batch: quoted glob runs every template
 ait run examples/features/args.md first second        # positional args fill {1}, {2}...
@@ -72,7 +72,7 @@ ait run --help
 
 - `-q` / `--quiet`: display only the AI response (stdout stays clean for pipes).
 - `-v` / `--verbose`: also log diagnostics at `DEBUG` level on stderr (mutually exclusive with `--quiet`).
-- `--dry-run`: render and print the final prompts without calling the model provider. `[cmd]` and `[memory]` still run because the prompt depends on them; the AI response, `[out]` rendering and `[test]` checks are skipped. Cannot be combined with `--quiet` or `--test`; combines with `--verbose` for step-by-step diagnostics.
+- `--print-prompt`: render and print the final prompts without calling the model provider. `[cmd]` and `[memory]` still run because the prompt depends on them (so this is not a side-effect-free dry run); the AI response, `[out]` rendering and `[test]` checks are skipped. Cannot be combined with `--quiet` or `--test`; combines with `--verbose` for step-by-step diagnostics.
 - `-t` / `--test`: validate the response against the template's `[test]` table. PASS/FAIL lines go to stderr and the exit code is 1 when any check fails.
 - `--fail-fast`: with a batch and `--test`, stop at the first template with a FAIL.
 

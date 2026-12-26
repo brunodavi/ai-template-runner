@@ -22,7 +22,7 @@ by executable examples in [`examples/features/`](../examples/features/).
 
 ```
 src/ai_template_runner/
-├── cli.py            # argparse entrypoint: run -q -v -t --dry-run; ties the pipeline together
+├── cli.py            # argparse entrypoint: run -q -v -t --print-prompt; ties the pipeline together
 ├── processor.py      # parse, extends inheritance, interpolation, validation guard
 ├── command.py        # lazy shell commands behind {cmd.*} placeholders
 ├── slots.py          # run-slot interpolation shared by [memory] query and [cmd] values
@@ -47,9 +47,11 @@ run_checks([test], text)    → PASS/FAIL, stderr, exit code
 render_out([out], text)     → stdout
 ```
 
-`--dry-run` takes the same path through prompt interpolation (so lazy
+`--print-prompt` takes the same path through prompt interpolation (so lazy
 `[cmd]`/`[memory]` placeholders run) and then prints the rendered prompts
-without calling the chat provider, `run_checks` or `render_out`.
+without calling the chat provider, `run_checks` or `render_out`. It is named
+for what it does rather than `--dry-run`, because it executes shell commands
+and embedding requests to build the final prompt.
 
 ## Decisions worth knowing
 
@@ -142,8 +144,8 @@ logs never carry prompt or response content. A rebuilt `[memory]` index logs
 index logs at DEBUG only. `--verbose` opts into DEBUG diagnostics: raw TOML,
 `[cmd]` raw/interpolated command plus exit code and stdout/stderr,
 `[memory]` query and retrieved chunks (score/source/index), and the provider
-payload. `--dry-run` reuses those diagnostics with `--verbose` while skipping
-the chat request; it is rejected with `--quiet` and `--test`.
+payload. `--print-prompt` reuses those diagnostics with `--verbose` while
+skipping the chat request; it is rejected with `--quiet` and `--test`.
 
 ### One provider, one URL
 
