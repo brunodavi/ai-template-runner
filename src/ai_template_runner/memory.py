@@ -246,6 +246,7 @@ class MemoryStore:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._connection = None
+        self._pending_fingerprint: str | None = None
 
     def _connect(self):
         if self._connection is None:
@@ -313,11 +314,10 @@ class MemoryStore:
                 tokenize = 'unicode61 remove_diacritics 2'
             );
         ''')
-        connection.execute(
-            'INSERT INTO meta (key, value) VALUES (?, ?)',
-            ('fingerprint', fingerprint),
-        )
-        connection.commit()
+        # Fingerprint is deferred: insert() commits it together with the
+        # rows so a crash between reset() and insert() leaves no orphan
+        # fingerprint (issue #18 item 3).
+        self._pending_fingerprint = fingerprint
 
     def insert(
             self,
@@ -341,6 +341,14 @@ class MemoryStore:
                 for source, idx, text, line_start, line_end, _ in rows
             ],
         )
+        # Commit the deferred fingerprint together with the rows so the
+        # index is atomic: either both land or neither does (issue #18 item 3).
+        if self._pending_fingerprint is not None:
+            connection.execute(
+                'INSERT INTO meta (key, value) VALUES (?, ?)',
+                ('fingerprint', self._pending_fingerprint),
+            )
+            self._pending_fingerprint = None
         connection.commit()
 
     def keyword(self, query: str) -> list[tuple]:
@@ -608,9 +616,32 @@ def embed_texts(
                 f'expected {len(batch)} embedding(s), got {found}'
             )
 
+        # Honour the `index` field when every item carries it (OpenAI spec
+        # guarantees items have `index`); otherwise fall back to response
+        # order for backwards compatibility with servers that omit it.
+        if data and all('index' in item for item in data):
+            data = sorted(data, key=lambda item: item['index'])
+
         vectors.extend(list(item['embedding']) for item in data)
 
     return vectors
+
+
+# High-document-frequency function words: they carry no retrieval signal but
+# dominate BM25 through term frequency (a chunk with five "the"s beating the
+# chunk whose CONTENT was the answer — ai-memory's production bug #953).
+# Same list ai-memory ships as DEFAULT_STOPWORDS; stdlib-only and fixed for
+# now (a configurable [memory.stopwords] table is future scope).
+STOPWORDS = frozenset("""
+    a an and are as at be been but by can could did do does for from had has
+    have how i if in is it its me my of on or our she should so that the their
+    them they this to was we were what when where which who why will with would
+    you your
+""".split())
+
+# FTS5's parser is superlinear in the expression it is handed; search text is
+# a phrase, not a document, so anything past 4 KiB is dropped before parsing.
+MAX_FTS_QUERY_BYTES = 4096
 
 
 def fts_query(text: str) -> str:
@@ -618,10 +649,19 @@ def fts_query(text: str) -> str:
 
     Lowercases, folds diacritics (the index tokenizer does the same with
     `remove_diacritics 2`), keeps alphanumeric runs whole (`v1`, `v12`),
-    drops duplicates and quotes every term — raw punctuation would be
-    FTS5 syntax. Returns '' when there is nothing to search for, so the
-    keyword leg is skipped instead of raising on an empty MATCH.
+    drops duplicates and function words, and quotes every term — raw
+    punctuation would be FTS5 syntax. A query that is ONLY stopwords keeps
+    all its terms (literal beats empty). Returns '' when there is nothing
+    to search for, so the keyword leg is skipped instead of raising on an
+    empty MATCH.
     """
+    # Bound untrusted text first: cut on a UTF-8 boundary (a code point
+    # split by the cut is dropped) and fold NUL to a space, so it never
+    # reaches the parser inside a quoted term as an unterminated C string.
+    text = text.encode('utf-8')[:MAX_FTS_QUERY_BYTES].decode(
+        'utf-8', errors='ignore',
+    ).replace('\x00', ' ')
+
     folded = unicodedata.normalize('NFD', text.lower())
     stripped = ''.join(
         char for char in folded if unicodedata.category(char) != 'Mn'
@@ -629,10 +669,18 @@ def fts_query(text: str) -> str:
 
     seen = set()
     terms = []
+    kept = []
     for term in re.findall(r'[a-z0-9]+', stripped):
-        if term not in seen:
-            seen.add(term)
-            terms.append(term)
+        if term in seen:
+            continue
+        seen.add(term)
+        terms.append(term)
+        if term not in STOPWORDS:
+            kept.append(term)
+
+    # A query that is ONLY stopwords keeps them all: the user's literal
+    # terms beat an empty MATCH.
+    terms = kept or terms
 
     return ' OR '.join(f'"{term}"' for term in terms)
 
@@ -676,6 +724,18 @@ def keyword_ranking(
     """
     query = fts_query(query_text)
     if not query:
+        if query_text.strip():
+            # Only [a-z0-9] runs survive the fold, so CJK/Cyrillic/Greek
+            # queries extract nothing and the keyword leg would silently
+            # match nothing (issue #18 item 6). Warn with the way out.
+            logger.warning(
+                '[memory.%s] query %r has no searchable terms: keyword '
+                'search only matches [a-z0-9] words after folding '
+                'diacritics, so non-Latin scripts match nothing — use '
+                'search = "vector" for those texts',
+                collection.name,
+                query_text,
+            )
         return []
 
     return [
@@ -764,15 +824,21 @@ def search(
             collection,
         )
 
-    return apply_budget(
-        fuse_rankings(
-            [
-                vector_ranking(store, query_vector, collection),
-                keyword_ranking(store, query_text, collection),
-            ],
-            collection.rrf_k,
-        ),
-        collection,
+    if collection.search == 'hybrid':
+        return apply_budget(
+            fuse_rankings(
+                [
+                    vector_ranking(store, query_vector, collection),
+                    keyword_ranking(store, query_text, collection),
+                ],
+                collection.rrf_k,
+            ),
+            collection,
+        )
+
+    raise ValueError(
+        f'[memory.{collection.name}] unknown search mode: {collection.search!r} '
+        f'(expected: vector, keyword, hybrid)'
     )
 
 
