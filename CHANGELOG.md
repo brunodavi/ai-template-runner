@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-25
+
+### Added
+
+- `[memory.<name>] query` now interpolates `{cmd.*}` placeholders with the same run context as the prompts, alongside `{question}`, `{0}`, positional slots and `:spec` transforms. A command can produce the retrieval query — `examples/explain-docs.md` translates the question to English before embedding, which matters for English-only embedders such as all-MiniLM.
+- Shared `[memory]` connection settings through `extends`: a base template can declare the embeddings `base_url`/`model` while children only declare their collections or override the model, and an inherited `[memory]` block with no collection stays inactive. `examples/base.md` carries the connection used by `examples/explain-docs.md` and `examples/features/memory.md`.
+- Diagnostics now go to stderr through stdlib `logging` in `LEVEL     module: message` format: skipped-file warnings, per-template errors, fail-fast notices and `[memory]` indexing progress (`indexing <collection>: N file(s), M chunk(s) ... done`). The default level is `INFO`; the new `-v` / `--verbose` flag lowers it to `DEBUG` (for example, logging when an index is already up to date), and `-q` / `--quiet` raises it to `ERROR`; the two flags are mutually exclusive.
+- `examples/translate-json.md` (language identification plus English translation as a JSON task example), `examples/explain-docs.md` (RAG over README/docs in two LLM calls) and `examples/features/slots-repr.md` pinning Python format conversions (`!r`, `!s`, `!a`) on run slots (`{question!r}`, `{1[0]!r}`, `{cmd.message!r}`).
+
 ## [1.9.0] - 2026-10-23
 
 ### Added
