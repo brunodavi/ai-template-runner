@@ -10,7 +10,7 @@ from .processor import (
     process_prompt,
     process_system_prompt,
 )
-from .providers import llamacpp
+from .providers import build_payload, llamacpp
 from .checks import run_checks
 from .output import render_out
 
@@ -124,6 +124,13 @@ def cli(argv: list[str] = None):
     )
 
     run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Render and print prompts (running [cmd]/[memory]) without "
+        "calling the model provider",
+    )
+
+    run.add_argument(
         "--fail-fast",
         action="store_true",
         help="Stop the batch at the first template with a FAIL",
@@ -155,6 +162,12 @@ def cli(argv: list[str] = None):
     # positional after a flag).
     args = run.parse_intermixed_args(argv_left)
     args.rest.extend(verbatim)
+
+    if args.dry_run and args.quiet:
+        run.error('--dry-run cannot be combined with --quiet')
+
+    if args.dry_run and args.test:
+        run.error('--dry-run cannot be combined with --test')
 
     if args.verbose:
         log_level = logging.DEBUG
@@ -216,21 +229,27 @@ def cli(argv: list[str] = None):
                 print("User:", prompt)
                 print()
 
-            response_json = llamacpp(template.provider, prompt, system_prompt)
-            ai_response = response_json["choices"][0]["message"]["content"]
-            rendered = render_out(template.out, ai_response)
+            if args.dry_run:
+                if args.verbose:
+                    build_payload(template.provider, prompt, system_prompt)
 
-            print(rendered) if args.quiet else print("AI:", rendered)
+                print("Dry run: model not called")
+            else:
+                response_json = llamacpp(template.provider, prompt, system_prompt)
+                ai_response = response_json["choices"][0]["message"]["content"]
+                rendered = render_out(template.out, ai_response)
 
-            if args.test:
-                for result in run_checks(template.test, ai_response):
-                    status = "PASS" if result.passed else "FAIL"
-                    line = f"{status} {result.name}"
-                    line += f": {result.detail}" if result.detail else ""
-                    print(line, file=sys.stderr)
+                print(rendered) if args.quiet else print("AI:", rendered)
 
-                    if not result.passed:
-                        failed += 1
+                if args.test:
+                    for result in run_checks(template.test, ai_response):
+                        status = "PASS" if result.passed else "FAIL"
+                        line = f"{status} {result.name}"
+                        line += f": {result.detail}" if result.detail else ""
+                        print(line, file=sys.stderr)
+
+                        if not result.passed:
+                            failed += 1
         except (ValueError, OSError, KeyError) as error:
             logger.error('%s: %s', template_path.name, error)
             failed += 1

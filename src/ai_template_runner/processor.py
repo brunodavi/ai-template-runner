@@ -1,3 +1,4 @@
+import logging
 import re
 from pathlib import Path
 from tomllib import loads
@@ -13,6 +14,8 @@ FENCE_END = '```'
 SYSTEM_SEPARATOR = '---'
 
 EXTENDS_KEY = 'extends'
+
+logger = logging.getLogger(__name__)
 
 
 def extract_toml_block(template_str: str) -> tuple[str, str]:
@@ -104,6 +107,7 @@ def load_template(
     template_str = template_path.read_text()
 
     toml_str, content = extract_toml_block(template_str)
+    logger.debug('TOML %s:\n%s', template_path, toml_str)
 
     config = loads(number_out_headers(toml_str))
     extends = config.pop(EXTENDS_KEY, None)

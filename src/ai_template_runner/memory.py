@@ -529,6 +529,7 @@ class MemorySession:
         scored.sort(key=lambda row: (-row[0], row[1], row[2]))
 
         parts = []
+        selected = []
         total = 0
         for score, source, idx, text in scored[:collection.top_k]:
             separation = len(CONTEXT_JOIN) if parts else 0
@@ -536,7 +537,17 @@ class MemorySession:
                 break
 
             parts.append(text)
+            selected.append((score, source, idx))
             total += separation + len(text)
+
+        logger.debug(
+            '[memory.%s] chunks: %s',
+            collection.name,
+            '; '.join(
+                f'#{rank} score={score:.3f} {source}:{idx}'
+                for rank, (score, source, idx) in enumerate(selected, 1)
+            ) or '(none)',
+        )
 
         return CONTEXT_JOIN.join(parts)
 
@@ -547,7 +558,7 @@ class MemorySession:
                 self._command, self._question, self._args, self._template_path
             )
 
-        return interpolate_slots(
+        query = interpolate_slots(
             collection.query,
             self._question,
             self._args,
@@ -555,6 +566,8 @@ class MemorySession:
             where=f'in [memory.{collection.name}] query',
             cmd=cmd,
         )
+        logger.debug('[memory.%s] query: %s', collection.name, query)
+        return query
 
 
 def session(memory: Memory, question, args, template_path, cmd=None) -> MemorySession:

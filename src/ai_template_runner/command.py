@@ -6,10 +6,30 @@ raw (no quoting) and happens right before the subprocess runs, so what
 reaches the shell is exactly what the author worded.
 """
 
+import logging
 import subprocess
 
 from .output import Smart
 from .slots import interpolate_slots
+
+logger = logging.getLogger(__name__)
+
+
+def _run(text: str, name: str) -> Smart:
+    result = subprocess.run(
+        text,
+        shell=True,
+        capture_output=True,
+        text=True
+    )
+    output = result.stdout.strip()
+
+    logger.debug('[cmd] %s exit code: %s', name, result.returncode)
+    logger.debug('[cmd] %s stdout: %s', name, output)
+    if result.stderr.strip():
+        logger.debug('[cmd] %s stderr: %s', name, result.stderr.strip())
+
+    return Smart(output)
 
 
 class Command:
@@ -21,12 +41,8 @@ class Command:
 
     def __getattr__(self, name):
         command = self.commands[name]
-        return Smart(subprocess.run(
-            command,
-            shell=True,
-            capture_output=True,
-            text=True
-        ).stdout.strip())
+        logger.debug('[cmd] %s raw: %s', name, command)
+        return _run(command, name)
 
 
 class CommandView:
@@ -48,6 +64,7 @@ class CommandView:
             raise AttributeError(name)
 
         command = self._command.commands[name]  # KeyError → processor usage error
+        logger.debug('[cmd] %s raw: %s', name, command)
 
         text = interpolate_slots(
             command,
@@ -56,10 +73,6 @@ class CommandView:
             self._template_path,
             where=f'in [cmd] {name}',
         )
+        logger.debug('[cmd] %s interpolated: %s', name, text)
 
-        return Smart(subprocess.run(
-            text,
-            shell=True,
-            capture_output=True,
-            text=True
-        ).stdout.strip())
+        return _run(text, name)

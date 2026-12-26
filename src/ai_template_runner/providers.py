@@ -1,7 +1,10 @@
 import json
+import logging
 import urllib.request
 
 from .models.provider import Provider
+
+logger = logging.getLogger(__name__)
 
 
 def post_json(url, payload):
@@ -15,13 +18,11 @@ def post_json(url, payload):
         return json.loads(response.read())
 
 
-def llamacpp(
+def build_payload(
         provider: Provider,
         user_prompt: str,
         system_prompt: str = '',
     ):
-
-    url = provider.base_url
 
     payload = {
         "model": provider.model,
@@ -47,4 +48,17 @@ def llamacpp(
         **provider.extras,
     }
 
-    return post_json(url, payload)
+    logger.debug('provider payload: %s', json.dumps(payload))
+    return payload
+
+
+def llamacpp(
+        provider: Provider,
+        user_prompt: str,
+        system_prompt: str = '',
+    ):
+
+    return post_json(
+        provider.base_url,
+        build_payload(provider, user_prompt, system_prompt),
+    )
