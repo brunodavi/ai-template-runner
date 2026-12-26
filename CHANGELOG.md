@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-26
+
+### Added
+
+- `--print-prompt` flag: renders and prints the final system and user prompts without calling the model provider. `[cmd]` and `[memory]` still run because the rendered prompt depends on them; the AI response, `[out]` rendering and `[test]` checks are skipped. It cannot be combined with `--quiet` or `--test`, and combines with `--verbose` for step-by-step diagnostics.
+- `--verbose` now logs the full run diagnostics at `DEBUG` on stderr: raw TOML blocks (per template, including `extends` parents), `[cmd]` raw value, interpolated command, exit code and stdout/stderr, `[memory]` interpolated query and retrieved chunks (rank, score, source and chunk index), and the complete provider payload. `providers.py::build_payload` is extracted from `llamacpp` so `--print-prompt --verbose` can log the payload without calling the provider.
+
 ## [1.10.1] - 2026-12-25
 
 ### Fixed
