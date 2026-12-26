@@ -37,7 +37,7 @@ NOTES_TEXT = PARAGRAPH_ONE + '\n\n' + PARAGRAPH_TWO
 
 def make_embedder(model: str = 'emb-test') -> MemoryEmbedder:
     return MemoryEmbedder(
-        base_url='http://localhost:8081/v1/embeddings',
+        base_url='http://localhost:8080/v1/embeddings',
         model=model,
     )
 
@@ -358,7 +358,7 @@ class TestEmbedTexts(TestCase):
             {'embedding': [0.3, 0.4]},
         ]}
         embedder = MemoryEmbedder(
-            base_url='http://localhost:8081/v1/embeddings',
+            base_url='http://localhost:8080/v1/embeddings',
             model='emb-test',
             extras={'dimensions': 2},
         )
@@ -368,7 +368,7 @@ class TestEmbedTexts(TestCase):
         self.assertEqual(vectors, [[0.1, 0.2], [0.3, 0.4]])
 
         url, payload = mock_post_json.call_args.args
-        self.assertEqual(url, 'http://localhost:8081/v1/embeddings')
+        self.assertEqual(url, 'http://localhost:8080/v1/embeddings')
         self.assertEqual(payload['model'], 'emb-test')
         self.assertEqual(payload['input'], ['alpha note', 'bravo note'])
         self.assertEqual(payload['dimensions'], 2)
@@ -413,12 +413,12 @@ class TestEmbedTexts(TestCase):
 class TestBuildMemory(TestCase):
     def test_minimal_config_applies_the_documented_defaults(self):
         memory = build_memory({
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'notes': {},
         })
 
-        self.assertEqual(memory.embedder.base_url, 'http://localhost:8081/v1/embeddings')
+        self.assertEqual(memory.embedder.base_url, 'http://localhost:8080/v1/embeddings')
         self.assertEqual(memory.embedder.model, 'emb-test')
         self.assertEqual(memory.embedder.extras, {})
 
@@ -437,7 +437,7 @@ class TestBuildMemory(TestCase):
 
     def test_memory_settings_flow_into_the_collections(self):
         memory = build_memory({
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'source': NOTES_FILE,
             'query': 'wrong-query',
@@ -452,7 +452,7 @@ class TestBuildMemory(TestCase):
 
     def test_collection_overrides_win_per_key(self):
         memory = build_memory({
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'source': NOTES_FILE,
             'chunk_size': 200,
@@ -477,7 +477,7 @@ class TestBuildMemory(TestCase):
 
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'notes': {},
             })
 
@@ -487,7 +487,7 @@ class TestBuildMemory(TestCase):
     def test_at_least_one_collection_is_required(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
             })
 
@@ -496,7 +496,7 @@ class TestBuildMemory(TestCase):
     def test_unknown_memory_key_is_rejected(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
                 'chunk_sizes': 100,
                 'notes': {},
@@ -507,7 +507,7 @@ class TestBuildMemory(TestCase):
     def test_unknown_collection_key_is_rejected(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
                 'notes': {'sourcee': 'notes/notes.md'},
             })
@@ -518,7 +518,7 @@ class TestBuildMemory(TestCase):
     def test_scalar_parameters_are_type_checked(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
                 'notes': {'chunk_size': 'big'},
             })
@@ -528,7 +528,7 @@ class TestBuildMemory(TestCase):
     def test_chunk_overlap_must_be_smaller_than_chunk_size(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
                 'notes': {'chunk_size': 100, 'chunk_overlap': 100},
             })
@@ -537,7 +537,7 @@ class TestBuildMemory(TestCase):
 
     def test_extras_are_kept_for_the_embeddings_payload(self):
         memory = build_memory({
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'extras': {'dimensions': 768},
             'notes': {},
@@ -547,7 +547,7 @@ class TestBuildMemory(TestCase):
 
     def test_citations_default_false_and_can_be_overridden_per_collection(self):
         memory = build_memory({
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'citations': True,
             'a': {},
@@ -560,7 +560,7 @@ class TestBuildMemory(TestCase):
     def test_citations_must_be_a_boolean(self):
         with self.assertRaises(ValueError) as err:
             build_memory({
-                'base_url': 'http://localhost:8081/v1/embeddings',
+                'base_url': 'http://localhost:8080/v1/embeddings',
                 'model': 'emb-test',
                 'notes': {'citations': 'yes'},
             })
@@ -686,7 +686,7 @@ class TestProcessorMemory(TestCase):
             'base_url = "http://localhost:8080/v1/chat/completions"',
             'model = "test-model"',
             '[memory]',
-            'base_url = "http://localhost:8081/v1/embeddings"',
+            'base_url = "http://localhost:8080/v1/embeddings"',
             'model = "emb-test"',
             'source = "notes/task-notes.md"',
             'db = "memory-templates.db"',
@@ -713,7 +713,7 @@ class TestProcessorMemory(TestCase):
         self.assertEqual(list(template.memory.collections), ['notes', 'other'])
         self.assertEqual(
             template.memory.embedder.base_url,
-            'http://localhost:8081/v1/embeddings',
+            'http://localhost:8080/v1/embeddings',
         )
         self.assertEqual(template.memory.embedder.model, 'emb-test')
         self.assertEqual(template.memory.collections['other'].query, 'about {question}')
@@ -756,7 +756,7 @@ class TestProcessorMemory(TestCase):
             'base_url = "http://localhost:8080/v1/chat/completions"',
             'model = "test-model"',
             '[memory]',
-            'base_url = "http://localhost:8081/v1/embeddings"',
+            'base_url = "http://localhost:8080/v1/embeddings"',
             'model = "emb-test"',
             'source = "notes/missing.md"',
             '[memory.notes]',
@@ -777,7 +777,7 @@ class TestProcessorMemory(TestCase):
             'base_url = "http://localhost:8080/v1/chat/completions"',
             'model = "test-model"',
             '[memory]',
-            'base_url = "http://localhost:8081/v1/embeddings"',
+            'base_url = "http://localhost:8080/v1/embeddings"',
             'model = "emb-test"',
             'source = "notes/gone-*.md"',
             '[memory.notes]',
@@ -799,7 +799,7 @@ class TestProcessorMemory(TestCase):
             'base_url = "http://localhost:8080/v1/chat/completions"',
             'model = "test-model"',
             '[memory]',
-            'base_url = "http://localhost:8081/v1/embeddings"',
+            'base_url = "http://localhost:8080/v1/embeddings"',
             'model = "emb-test"',
             'source = "notes/task-notes.md"',
             '[memory.notes]',
@@ -908,7 +908,7 @@ class TestMemorySession(TestCase):
 
     def make_memory(self, db: str = 'memory/memory.db', **overrides):
         raw = {
-            'base_url': 'http://localhost:8081/v1/embeddings',
+            'base_url': 'http://localhost:8080/v1/embeddings',
             'model': 'emb-test',
             'source': NOTES_FILE,
             'db': db,
@@ -1151,6 +1151,27 @@ class TestMemorySession(TestCase):
         self.assertEqual([hit.score for hit in hits], [1.0, 1.0, 0.0])
         self.assertEqual([hit.line_start for hit in hits], [3, 2, 1])
 
+    def test_search_hits_rejects_dimension_mismatch(self):
+        store = MemoryStore(self.root / 'mismatch.db')
+        self.addCleanup(store.close)
+        store.reset('fingerprint-mismatch')
+        store.insert([
+            ('a.md', 0, 'stale-index', 1, 1, [1.0, 0.0]),
+        ])
+
+        with self.assertRaises(ValueError) as raised:
+            search_hits(
+                store,
+                [1.0, 0.0, 0.5],
+                MemoryCollection(name='notes'),
+            )
+
+        message = str(raised.exception)
+        self.assertIn('[memory.notes]', message)
+        self.assertIn('2-dim', message)
+        self.assertIn('3-dim', message)
+        self.assertIn('delete the index', message)
+
     @patch('src.ai_template_runner.providers.post_json')
     def test_query_index_uses_manifest_for_scores_and_lines(self, mock_post_json):
         mock_post_json.side_effect = fake_post_json
@@ -1246,7 +1267,7 @@ class TestProcessPromptMemory(TestCase):
             'base_url = "http://localhost:8080/v1/chat/completions"',
             'model = "test-model"',
             '[memory]',
-            'base_url = "http://localhost:8081/v1/embeddings"',
+            'base_url = "http://localhost:8080/v1/embeddings"',
             'model = "emb-test"',
             'source = "notes/task-notes.md"',
             'db = "memory/memory.db"',

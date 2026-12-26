@@ -1,4 +1,4 @@
-from unittest import TestCase
+from unittest import TestCase, TestLoader, TestResult
 from unittest.mock import patch, MagicMock
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
@@ -790,13 +790,18 @@ class TestCliRunTemplates(TestCase):
         self.assertEqual(stdout.getvalue(), 'TESTING\nTESTING\n')
 
 
+def remove_generated_memory_dbs():
+    """Delete the memory indexes generated in place by the example suite."""
+    for name in ('memory.db', 'memory-citations.db'):
+        (ROOT / 'examples' / 'features' / name).unlink(missing_ok=True)
+
+
 class TestCliMemory(TestCase):
     def setUp(self):
-        # the example db is a generated artifact: fresh build per test
-        (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
-        (ROOT / 'examples' / 'features' / 'memory-citations.db').unlink(
-            missing_ok=True
-        )
+        # the example dbs are generated artifacts: fresh build per test, and
+        # removed afterwards so mock vectors never poison a real index
+        remove_generated_memory_dbs()
+        self.addCleanup(remove_generated_memory_dbs)
 
     @patch('src.ai_template_runner.providers.post_json')
     def test_memory_notes_reach_the_prompt_in_relevance_order(
@@ -888,6 +893,25 @@ class TestCliMemory(TestCase):
             ])
 
         self.assertNotIn('[memory-notes.txt:', stdout.getvalue())
+
+
+class TestCliMemoryCleanup(TestCase):
+    """The mocked suite runs the real examples in place, so it must not
+    leave generated dbs behind: mock vectors would silently poison a real
+    index on the next run (same fingerprint, incompatible dimensions)."""
+
+    def test_cli_memory_tests_leave_no_generated_dbs(self):
+        result = TestResult()
+        for cls in (TestCliMemory, TestCliLogging, TestCliPrintPrompt):
+            TestLoader().loadTestsFromTestCase(cls).run(result)
+
+        self.assertTrue(result.wasSuccessful())
+        self.assertFalse(
+            (ROOT / 'examples' / 'features' / 'memory.db').exists()
+        )
+        self.assertFalse(
+            (ROOT / 'examples' / 'features' / 'memory-citations.db').exists()
+        )
 
 
 class TestCliMemoryCommand(TestCase):
@@ -986,7 +1010,9 @@ class TestCliMemoryCommand(TestCase):
 
 class TestCliLogging(TestCase):
     def setUp(self):
-        (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
+        # mock vectors in the example db would poison a real index
+        remove_generated_memory_dbs()
+        self.addCleanup(remove_generated_memory_dbs)
 
     def setup_dir(self, files: dict[str, str]) -> Path:
         from tempfile import TemporaryDirectory
@@ -1171,7 +1197,9 @@ class TestCliLogging(TestCase):
 
 class TestCliPrintPrompt(TestCase):
     def setUp(self):
-        (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
+        # mock vectors in the example db would poison a real index
+        remove_generated_memory_dbs()
+        self.addCleanup(remove_generated_memory_dbs)
 
     def setup_dir(self, files: dict[str, str]) -> Path:
         from tempfile import TemporaryDirectory
