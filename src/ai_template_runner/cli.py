@@ -11,6 +11,7 @@ from .processor import (
     process_system_prompt,
 )
 from .providers import build_payload, llamacpp
+from .memory import format_hits, query_index
 from .checks import run_checks
 from .output import render_out
 
@@ -40,6 +41,19 @@ def _configure_logging(level: int = logging.INFO) -> None:
 def _usage_error(message: str):
     print(message, file=sys.stderr)
     raise SystemExit(1)
+
+
+def _run_memory_query(args) -> None:
+    try:
+        hits, root = query_index(args.db, args.name, args.query)
+    except (ValueError, OSError, KeyError) as error:
+        _usage_error(f"error: {error}")
+
+    if not hits:
+        print("(no chunks matched)")
+        return
+
+    print(format_hits(hits, root))
 
 
 def _resolve_templates(token: str) -> list[Path]:
@@ -136,12 +150,38 @@ def cli(argv: list[str] = None):
         help="Stop the batch at the first template with a FAIL",
     )
 
+    memory = subparsers.add_parser(
+        "memory",
+        help="Query an existing [memory] index without a template",
+        description="Query an existing [memory] index without a template",
+    )
+
+    memory.add_argument(
+        "name",
+        help="Collection name (as declared in [memory.<name>])",
+    )
+
+    memory.add_argument(
+        "db",
+        type=Path,
+        help="Path to the sqlite index built by a template run",
+    )
+
+    memory.add_argument(
+        "query",
+        help="Retrieval query text to embed and search for",
+    )
+
     argv = list(argv) if argv is not None else sys.argv[1:]
 
     if not argv or argv[0] != "run":
         # '--help', no args, or an unknown/grown subcommand: keep the
         # standard argparse behaviour for the top level.
         args = parser.parse_args(argv)
+
+        if args.command == "memory":
+            _run_memory_query(args)
+            return
 
         if args.command == "run":  # pragma: no cover - manual dispatch below
             raise SystemExit("internal dispatch error")

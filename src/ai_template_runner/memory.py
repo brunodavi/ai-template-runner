@@ -12,8 +12,9 @@ change.
 
 from glob import glob
 from array import array
+from dataclasses import asdict
 from hashlib import sha256
-from json import dumps as json_dumps
+from json import dumps as json_dumps, loads as json_loads
 import logging
 import math
 from pathlib import Path
@@ -24,7 +25,12 @@ from . import providers
 from .command import CommandView
 from .output import Smart
 from .slots import interpolate_slots
-from .models.memory import Memory, MemoryCollection, MemoryEmbedder
+from .models.memory import (
+    Memory,
+    MemoryCollection,
+    MemoryEmbedder,
+    RetrievalHit,
+)
 
 CHUNK_JOIN = '\n'
 CONTEXT_JOIN = '\n\n'
@@ -32,18 +38,19 @@ CONTEXT_JOIN = '\n\n'
 logger = logging.getLogger(__name__)
 
 
-def chunk_text(
+def chunk_spans(
         text: str,
         chunk_size: int = 1024,
         chunk_overlap: int = 128,
-    ) -> list[str]:
-    """Split text into chunks of at most chunk_size characters.
+    ) -> list[tuple[str, int, int]]:
+    """Split text into (chunk, first_line, last_line) triples.
 
     Paragraphs (blank-line separated) stay whole whenever they fit in a
     chunk; oversized pieces are cut with a sliding window whose stride is
     chunk_size - chunk_overlap, so the cut carries `chunk_overlap` shared
-    characters between consecutive windows. Packed pieces are joined by a
-    single newline and each chunk is stripped.
+    characters between consecutive windows. The line interval is the 1-indexed
+    range from the first to the last paragraph in the chunk (windowed cuts
+    keep their paragraph's range, as accepted by the citations issue).
     """
     if chunk_size <= 0:
         raise ValueError('[memory] chunk_size must be a positive integer')
@@ -52,30 +59,67 @@ def chunk_text(
         raise ValueError('[memory] chunk_overlap must be smaller than chunk_size')
 
     step = chunk_size - chunk_overlap
+    paragraphs = []
+    cursor = 0
+    separators = list(re.finditer(r'\n\s*\n', text)) + [None]
+
+    for separator in separators:
+        end = separator.start() if separator else len(text)
+        raw = text[cursor:end]
+        paragraph = raw.strip()
+
+        if paragraph:
+            lead = len(raw) - len(raw.lstrip())
+            start_offset = cursor + lead
+            end_offset = start_offset + len(paragraph) - 1
+            line_start = text.count('\n', 0, start_offset) + 1
+            line_end = text.count('\n', 0, end_offset) + 1
+            paragraphs.append((paragraph, line_start, line_end))
+
+        cursor = separator.end() if separator else len(text)
+
     pieces = []
-    for paragraph in re.split(r'\n\s*\n', text):
-        paragraph = paragraph.strip()
-        if not paragraph:
-            continue
+    for paragraph, line_start, line_end in paragraphs:
         if len(paragraph) <= chunk_size:
-            pieces.append(paragraph)
+            pieces.append((paragraph, line_start, line_end))
         else:
             pieces.extend(
-                paragraph[index:index + chunk_size]
+                (paragraph[index:index + chunk_size], line_start, line_end)
                 for index in range(0, len(paragraph), step)
             )
 
     chunks = []
     buffer = ''
-    for piece in pieces:
+    start_line = end_line = 0
+    for piece, piece_start, piece_end in pieces:
         if buffer and len(buffer) + 1 + len(piece) > chunk_size:
-            chunks.append(buffer)
+            chunks.append((buffer, start_line, end_line))
             buffer = ''
-        buffer = buffer + CHUNK_JOIN + piece if buffer else piece
+
+        if buffer:
+            buffer += CHUNK_JOIN + piece
+            end_line = piece_end
+        else:
+            buffer = piece
+            start_line = piece_start
+            end_line = piece_end
+
     if buffer:
-        chunks.append(buffer)
+        chunks.append((buffer, start_line, end_line))
 
     return chunks
+
+
+def chunk_text(
+        text: str,
+        chunk_size: int = 1024,
+        chunk_overlap: int = 128,
+    ) -> list[str]:
+    """Split text into chunks; see chunk_spans for the line reporting."""
+    return [
+        chunk
+        for chunk, _, _ in chunk_spans(text, chunk_size, chunk_overlap)
+    ]
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -100,6 +144,9 @@ def unpack_vector(blob: bytes) -> list[float]:
     values = array('f')
     values.frombytes(blob)
     return values.tolist()
+
+
+SCHEMA_VERSION = 2
 
 
 def fingerprint(paths: list[Path], params: dict) -> str:
@@ -129,11 +176,59 @@ def fingerprint_params(collection: MemoryCollection, embedder: MemoryEmbedder) -
     deliberately absent: they do not require re-embedding anything.
     """
     return {
+        'schema': SCHEMA_VERSION,
         'model': embedder.model,
         'extras': embedder.extras,
         'chunk_size': collection.chunk_size,
         'chunk_overlap': collection.chunk_overlap,
     }
+
+
+def display_source(source: str, root: Path | None = None) -> str:
+    """Show a stored source path relative to the template directory."""
+    if root is not None:
+        try:
+            return str(Path(source).resolve().relative_to(Path(root).resolve()))
+        except ValueError:
+            pass
+
+    return source
+
+
+def format_hits(
+        hits: list[RetrievalHit],
+        root: Path | None = None,
+    ) -> str:
+    """Human-facing render of ranked hits: score, citation and chunk text."""
+    blocks = []
+    for rank, hit in enumerate(hits, 1):
+        source = display_source(hit.source, root)
+        blocks.append(
+            f'#{rank} score={hit.score:.3f}  '
+            f'{source}:{hit.line_start}-{hit.line_end}\n{hit.text}'
+        )
+
+    return CONTEXT_JOIN.join(blocks)
+
+
+def render_context(
+        hits: list[RetrievalHit],
+        collection: MemoryCollection,
+        root: Path | None = None,
+    ) -> str:
+    """Render retrieved hits into the prompt context.
+
+    Plain text by default; citations = true prefixes each chunk with its
+    [source:line-line] marker (never the score).
+    """
+    if not collection.citations:
+        return CONTEXT_JOIN.join(hit.text for hit in hits)
+
+    return CONTEXT_JOIN.join(
+        f'[{display_source(hit.source, root)}:'
+        f'{hit.line_start}-{hit.line_end}]\n{hit.text}'
+        for hit in hits
+    )
 
 
 class MemoryStore:
@@ -160,18 +255,29 @@ class MemoryStore:
             self._connection = None
 
     def matches(self, fingerprint: str) -> bool:
+        return self.get_meta('fingerprint') == fingerprint
+
+    def get_meta(self, key: str) -> str | None:
         if not self.path.is_file():
-            return False
+            return None
 
         try:
             row = self._connect().execute(
                 'SELECT value FROM meta WHERE key = ?',
-                ('fingerprint',),
+                (key,),
             ).fetchone()
         except sqlite3.DatabaseError:
-            return False
+            return None
 
-        return bool(row) and row[0] == fingerprint
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        connection = self._connect()
+        connection.execute(
+            'INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)',
+            (key, value),
+        )
+        connection.commit()
 
     def reset(self, fingerprint: str) -> None:
         if self._connection is not None:
@@ -185,7 +291,14 @@ class MemoryStore:
             DROP TABLE IF EXISTS meta;
             DROP TABLE IF EXISTS chunks;
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-            CREATE TABLE chunks (source TEXT, idx INT, text TEXT, embedding BLOB);
+            CREATE TABLE chunks (
+                source TEXT,
+                idx INT,
+                text TEXT,
+                line_start INT,
+                line_end INT,
+                embedding BLOB
+            );
         ''')
         connection.execute(
             'INSERT INTO meta (key, value) VALUES (?, ?)',
@@ -193,24 +306,37 @@ class MemoryStore:
         )
         connection.commit()
 
-    def insert(self, rows: list[tuple[str, int, str, list[float]]]) -> None:
+    def insert(
+            self,
+            rows: list[tuple[str, int, str, int, int, list[float]]],
+        ) -> None:
         self._connect().executemany(
-            'INSERT INTO chunks (source, idx, text, embedding) VALUES (?, ?, ?, ?)',
+            'INSERT INTO chunks '
+            '(source, idx, text, line_start, line_end, embedding) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
             [
-                (source, idx, text, pack_vector(vector))
-                for source, idx, text, vector in rows
+                (source, idx, text, line_start, line_end, pack_vector(vector))
+                for source, idx, text, line_start, line_end, vector in rows
             ],
         )
         self._connect().commit()
 
-    def all(self) -> list[tuple[str, int, str, list[float]]]:
+    def all(self) -> list[tuple[str, int, str, int, int, list[float]]]:
         rows = self._connect().execute(
-            'SELECT source, idx, text, embedding FROM chunks ORDER BY source, idx'
+            'SELECT source, idx, text, line_start, line_end, embedding '
+            'FROM chunks ORDER BY source, idx'
         ).fetchall()
 
         return [
-            (source, idx, text, unpack_vector(blob))
-            for source, idx, text, blob in rows
+            (
+                source,
+                idx,
+                text,
+                line_start,
+                line_end,
+                unpack_vector(blob),
+            )
+            for source, idx, text, line_start, line_end, blob in rows
         ]
 
 
@@ -224,6 +350,7 @@ SETTING_KEYS = (
     'top_k',
     'max_chars',
     'min_score',
+    'citations',
 )
 
 MEMORY_KEYS = set(SETTING_KEYS) | {'base_url', 'model', 'extras'}
@@ -325,6 +452,12 @@ def _validate_collection(name: str, values: dict) -> None:
             raise ValueError(
                 f'[memory.{name}] min_score must be a number, got {value!r}'
             )
+
+    if 'citations' in values and not isinstance(values['citations'], bool):
+        raise ValueError(
+            f'[memory.{name}] citations must be true or false, '
+            f'got {values["citations"]!r}'
+        )
 
     for key in ('query', 'source', 'db'):
         if key in values and not isinstance(values[key], str):
@@ -429,6 +562,130 @@ def embed_texts(
     return vectors
 
 
+def search_hits(
+        store: MemoryStore,
+        query_vector: list[float],
+        collection: MemoryCollection,
+    ) -> list[RetrievalHit]:
+    """Rank, filter and budget the stored chunks into retrieval hits."""
+    scored = []
+    for source, idx, text, line_start, line_end, vector in store.all():
+        score = cosine(query_vector, vector)
+        if score >= collection.min_score:
+            scored.append(
+                RetrievalHit(score, source, idx, line_start, line_end, text)
+            )
+
+    scored.sort(key=lambda hit: (-hit.score, hit.source, hit.idx))
+
+    hits = []
+    total = 0
+    for hit in scored[:collection.top_k]:
+        separation = len(CONTEXT_JOIN) if hits else 0
+        if hits and total + separation + len(hit.text) > collection.max_chars:
+            break
+
+        hits.append(hit)
+        total += separation + len(hit.text)
+
+    return hits
+
+
+def build_manifest(
+        collection: MemoryCollection,
+        embedder: MemoryEmbedder,
+        template_path: Path | None,
+        sources: list[Path],
+    ) -> dict:
+    """Metadata the standalone `ait memory` command needs from a run."""
+    root = Path(template_path).resolve().parent if template_path else None
+    return {
+        'schema': SCHEMA_VERSION,
+        'root': str(root) if root is not None else None,
+        'embedder': asdict(embedder),
+        'collection': asdict(collection),
+        'files': [str(path) for path in sources],
+    }
+
+
+def load_manifest(store: MemoryStore) -> dict | None:
+    raw = store.get_meta('manifest')
+    if not raw:
+        return None
+
+    try:
+        manifest = json_loads(raw)
+    except ValueError:
+        return None
+
+    return manifest if isinstance(manifest, dict) else None
+
+
+def query_index(
+        db_path: Path,
+        name: str,
+        query_text: str,
+    ) -> tuple[list[RetrievalHit], Path | None]:
+    """Query an existing index the same way {memory.<name>} does."""
+    db_path = Path(db_path)
+
+    if not db_path.is_file():
+        raise ValueError(f'memory index not found: {db_path}')
+
+    store = MemoryStore(db_path)
+
+    try:
+        manifest = load_manifest(store)
+
+        if manifest is None:
+            raise ValueError(
+                f'memory index has no manifest: {db_path} '
+                '(run the template that builds it to reindex)'
+            )
+
+        if manifest.get('schema') != SCHEMA_VERSION:
+            raise ValueError(
+                f'memory index schema is outdated: {db_path} '
+                '(run the template that builds it to reindex)'
+            )
+
+        stored = manifest.get('collection') or {}
+
+        if stored.get('name') != name:
+            raise ValueError(
+                f'unknown memory collection "{name}" in {db_path} '
+                f'(index has "{stored.get("name")}")'
+            )
+
+        collection = MemoryCollection(**stored)
+        embedder = MemoryEmbedder(**manifest['embedder'])
+        files = [Path(path) for path in manifest.get('files', [])]
+        missing = [path for path in files if not path.is_file()]
+
+        if missing:
+            raise ValueError(
+                f'memory index is stale: source not found: {missing[0]} '
+                '(run the template that builds it to rebuild)'
+            )
+
+        reference = fingerprint(files, fingerprint_params(collection, embedder))
+
+        if not store.matches(reference):
+            raise ValueError(
+                f'memory index is out of date for "{name}": sources or '
+                'index parameters changed (run the template that builds it '
+                'to rebuild)'
+            )
+
+        query_vector = embed_texts(embedder, [query_text])[0]
+        hits = search_hits(store, query_vector, collection)
+        root = manifest.get('root')
+
+        return hits, Path(root) if root else None
+    finally:
+        store.close()
+
+
 class MemorySession:
     """Lazy retriever behind {memory.<name>} placeholders, cached per run.
 
@@ -472,30 +729,34 @@ class MemorySession:
             sources,
             fingerprint_params(collection, self._memory.embedder),
         )
+        root = self._template_path.parent if self._template_path else None
 
         try:
             if not store.matches(reference):
                 rows = []
                 for source in sources:
-                    for idx, piece in enumerate(
-                        chunk_text(
+                    for idx, (piece, line_start, line_end) in enumerate(
+                        chunk_spans(
                             source.read_text(),
                             collection.chunk_size,
                             collection.chunk_overlap,
                         )
                     ):
-                        rows.append((str(source), idx, piece))
+                        rows.append(
+                            (str(source), idx, piece, line_start, line_end)
+                        )
 
                 vectors = embed_texts(
                     self._memory.embedder,
-                    [text for _, _, text in rows],
+                    [text for _, _, text, _, _ in rows],
                     collection.batch_size,
                 )
 
                 store.reset(reference)
                 store.insert([
-                    (source, idx, text, vector)
-                    for (source, idx, text), vector in zip(rows, vectors)
+                    (source, idx, text, line_start, line_end, vector)
+                    for (source, idx, text, line_start, line_end), vector
+                    in zip(rows, vectors)
                 ])
 
                 logger.info(
@@ -507,10 +768,21 @@ class MemorySession:
             else:
                 logger.debug('index up to date: %s', collection.name)
 
+            store.set_meta('manifest', json_dumps(
+                build_manifest(
+                    collection,
+                    self._memory.embedder,
+                    self._template_path,
+                    sources,
+                ),
+                sort_keys=True,
+            ))
+
             query_text = self._interpolate_query(collection)
             query_vector = embed_texts(self._memory.embedder, [query_text])[0]
 
-            return self._search(store, query_vector, collection)
+            hits = self._search(store, query_vector, collection)
+            return render_context(hits, collection, root)
         finally:
             store.close()
 
@@ -519,37 +791,22 @@ class MemorySession:
             store: MemoryStore,
             query_vector: list[float],
             collection: MemoryCollection,
-        ) -> str:
-        scored = []
-        for source, idx, text, vector in store.all():
-            score = cosine(query_vector, vector)
-            if score >= collection.min_score:
-                scored.append((score, source, idx, text))
-
-        scored.sort(key=lambda row: (-row[0], row[1], row[2]))
-
-        parts = []
-        selected = []
-        total = 0
-        for score, source, idx, text in scored[:collection.top_k]:
-            separation = len(CONTEXT_JOIN) if parts else 0
-            if parts and total + separation + len(text) > collection.max_chars:
-                break
-
-            parts.append(text)
-            selected.append((score, source, idx))
-            total += separation + len(text)
+        ) -> list[RetrievalHit]:
+        hits = search_hits(store, query_vector, collection)
+        root = self._template_path.parent if self._template_path else None
 
         logger.debug(
             '[memory.%s] chunks: %s',
             collection.name,
             '; '.join(
-                f'#{rank} score={score:.3f} {source}:{idx}'
-                for rank, (score, source, idx) in enumerate(selected, 1)
+                f'#{rank} score={hit.score:.3f} '
+                f'{display_source(hit.source, root)}:'
+                f'{hit.line_start}-{hit.line_end}'
+                for rank, hit in enumerate(hits, 1)
             ) or '(none)',
         )
 
-        return CONTEXT_JOIN.join(parts)
+        return hits
 
     def _interpolate_query(self, collection: MemoryCollection) -> str:
         cmd = None

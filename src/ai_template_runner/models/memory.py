@@ -3,6 +3,18 @@ from typing import Any
 
 
 @dataclass
+class RetrievalHit:
+    """One ranked chunk: its vector score and where it came from."""
+
+    score: float
+    source: str
+    idx: int
+    line_start: int
+    line_end: int
+    text: str
+
+
+@dataclass
 class MemoryEmbedder:
     """The embeddings endpoint behind [memory], like a [provider] for vectors."""
 
@@ -29,6 +41,7 @@ class MemoryCollection:
     top_k: int = 4
     max_chars: int = 2048
     min_score: float = 0.0
+    citations: bool = False
 
 
 @dataclass
