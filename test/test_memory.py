@@ -5,13 +5,16 @@ from pathlib import Path
 
 from src.ai_template_runner.memory import (
     build_memory,
+    chunk_spans,
     chunk_text,
     cosine,
     embed_texts,
     fingerprint,
     pack_vector,
+    query_index,
     resolve_db,
     resolve_sources,
+    search_hits,
     session,
     unpack_vector,
 )
@@ -130,6 +133,35 @@ class TestChunkText(TestCase):
         self.assertEqual(chunk_text(text, 1024, 128), chunk_text(text))
 
 
+class TestChunkSpans(TestCase):
+    def test_spans_report_paragraph_line_ranges(self):
+        text = 'first line\nstill first\n\n\nsecond block\nline two\n'
+
+        spans = chunk_spans(text, 30, 10)
+
+        self.assertEqual(
+            [(text, start, end) for text, start, end in spans],
+            [
+                ('first line\nstill first', 1, 2),
+                ('second block\nline two', 5, 6),
+            ],
+        )
+
+    def test_packed_paragraphs_span_from_first_to_last_line(self):
+        spans = chunk_spans('one\n\ntwo\n\nthree', 100, 10)
+
+        self.assertEqual(spans, [('one\ntwo\nthree', 1, 5)])
+
+    def test_windowed_paragraph_keeps_its_line_range(self):
+        text = 'a' * 30 + '\n' + 'b' * 30
+
+        spans = chunk_spans(text, 20, 5)
+
+        self.assertGreater(len(spans), 1)
+        self.assertEqual([(start, end) for _, start, end in spans],
+                         [(1, 2)] * len(spans))
+
+
 class TestCosine(TestCase):
     def test_identical_vectors_score_one(self):
         self.assertAlmostEqual(cosine([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]), 1.0)
@@ -238,8 +270,8 @@ class TestMemoryStore(TestCase):
     def test_reset_insert_and_all_round_trip(self):
         self.store.reset('fingerprint-1')
         self.store.insert([
-            (NOTES_FILE, 0, PARAGRAPH_ONE, [0.5, 0.25]),
-            (NOTES_FILE, 1, PARAGRAPH_TWO, [1.0, 0.0]),
+            (NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5, 0.25]),
+            (NOTES_FILE, 1, PARAGRAPH_TWO, 3, 3, [1.0, 0.0]),
         ])
 
         self.assertTrue(self.store.matches('fingerprint-1'))
@@ -249,17 +281,19 @@ class TestMemoryStore(TestCase):
         self.assertEqual(rows[0][0], NOTES_FILE)
         self.assertEqual(rows[0][1], 0)
         self.assertEqual(rows[0][2], PARAGRAPH_ONE)
-        for restored, original in zip(rows[0][3], [0.5, 0.25]):
+        self.assertEqual((rows[0][3], rows[0][4]), (1, 1))
+        self.assertEqual((rows[1][3], rows[1][4]), (3, 3))
+        for restored, original in zip(rows[0][5], [0.5, 0.25]):
             self.assertAlmostEqual(restored, original, delta=1e-6)
-        for restored, original in zip(rows[1][3], [1.0, 0.0]):
+        for restored, original in zip(rows[1][5], [1.0, 0.0]):
             self.assertAlmostEqual(restored, original, delta=1e-6)
 
     def test_all_is_ordered_by_source_and_idx(self):
         self.store.reset('fingerprint-1')
         self.store.insert([
-            ('b.md', 0, 'bravo', [1.0]),
-            ('a.md', 1, 'alpha two', [0.0]),
-            ('a.md', 0, 'alpha one', [0.5]),
+            ('b.md', 0, 'bravo', 1, 1, [1.0]),
+            ('a.md', 1, 'alpha two', 5, 5, [0.0]),
+            ('a.md', 0, 'alpha one', 1, 3, [0.5]),
         ])
 
         rows = self.store.all()
@@ -272,13 +306,37 @@ class TestMemoryStore(TestCase):
 
     def test_reset_clears_rows_and_swaps_the_fingerprint(self):
         self.store.reset('fingerprint-1')
-        self.store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, [0.5])])
+        self.store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5])])
 
         self.store.reset('fingerprint-2')
 
         self.assertTrue(self.store.matches('fingerprint-2'))
         self.assertFalse(self.store.matches('fingerprint-1'))
         self.assertEqual(self.store.all(), [])
+
+    def test_meta_round_trip_and_missing_meta(self):
+        self.store.reset('fingerprint-1')
+        self.assertIsNone(self.store.get_meta('manifest'))
+
+        self.store.set_meta('manifest', '{"name": "notes"}')
+
+        self.assertEqual(self.store.get_meta('manifest'), '{"name": "notes"}')
+
+    def test_old_schema_database_is_reported_as_no_match(self):
+        path = self.root / 'db' / 'memory.db'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import sqlite3
+        connection = sqlite3.connect(path)
+        connection.executescript('''
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE chunks (source TEXT, idx INT, text TEXT, embedding BLOB);
+            INSERT INTO meta (key, value) VALUES ('fingerprint', 'legacy');
+        ''')
+        connection.commit()
+        connection.close()
+
+        self.assertFalse(self.store.matches('fingerprint-1'))
+        self.assertTrue(self.store.get_meta('fingerprint') == 'legacy')
 
     def test_corrupt_database_is_reported_as_no_match_and_is_recovered(self):
         path = self.root / 'db' / 'memory.db'
@@ -375,6 +433,7 @@ class TestBuildMemory(TestCase):
         self.assertEqual(collection.top_k, 4)
         self.assertEqual(collection.max_chars, 2048)
         self.assertEqual(collection.min_score, 0.0)
+        self.assertFalse(collection.citations)
 
     def test_memory_settings_flow_into_the_collections(self):
         memory = build_memory({
@@ -485,6 +544,28 @@ class TestBuildMemory(TestCase):
         })
 
         self.assertEqual(memory.embedder.extras, {'dimensions': 768})
+
+    def test_citations_default_false_and_can_be_overridden_per_collection(self):
+        memory = build_memory({
+            'base_url': 'http://localhost:8081/v1/embeddings',
+            'model': 'emb-test',
+            'citations': True,
+            'a': {},
+            'b': {'citations': False},
+        })
+
+        self.assertTrue(memory.collections['a'].citations)
+        self.assertFalse(memory.collections['b'].citations)
+
+    def test_citations_must_be_a_boolean(self):
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8081/v1/embeddings',
+                'model': 'emb-test',
+                'notes': {'citations': 'yes'},
+            })
+
+        self.assertIn('citations', str(err.exception))
 
 
 class TestMemoryResolution(TestCase):
@@ -1033,6 +1114,116 @@ class TestMemorySession(TestCase):
         text = str(self.retrieve(self.make_memory(min_score=2.0), 'BRAVO please'))
 
         self.assertEqual(text, '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_citations_are_off_by_default_and_opt_in(self, mock_post_json):
+        mock_post_json.side_effect = fake_post_json
+        self.write(NOTES_FILE, NOTES_TEXT)
+
+        plain = str(self.retrieve(self.make_memory(), 'BRAVO please'))
+        self.assertNotIn('[', plain)
+
+        cited = str(self.retrieve(
+            self.make_memory(citations=True), 'BRAVO please'
+        ))
+        self.assertIn('[notes/task-notes.md:3-3]\nBRAVO', cited)
+        self.assertIn('[notes/task-notes.md:1-1]\nARTICLE', cited)
+        self.assertNotIn('score=', cited)
+
+    def test_search_hits_sorts_by_descending_score_with_ties(self):
+        store = MemoryStore(self.root / 'rank.db')
+        self.addCleanup(store.close)
+        store.reset('fingerprint-rank')
+        store.insert([
+            ('b.md', 0, 'low', 1, 1, [0.0, 1.0]),
+            ('c.md', 0, 'high-tie', 2, 2, [1.0, 0.0]),
+            ('a.md', 0, 'high', 3, 3, [1.0, 0.0]),
+        ])
+
+        hits = search_hits(
+            store,
+            [1.0, 0.0],
+            MemoryCollection(name='notes'),
+        )
+
+        self.assertEqual([hit.text for hit in hits],
+                         ['high', 'high-tie', 'low'])
+        self.assertEqual([hit.score for hit in hits], [1.0, 1.0, 0.0])
+        self.assertEqual([hit.line_start for hit in hits], [3, 2, 1])
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_query_index_uses_manifest_for_scores_and_lines(self, mock_post_json):
+        mock_post_json.side_effect = fake_post_json
+        self.write(NOTES_FILE, NOTES_TEXT)
+        self.retrieve(self.make_memory(), 'BRAVO please')
+
+        hits, root = query_index(
+            self.root / 'memory' / 'memory.db', 'notes', 'BRAVO please'
+        )
+
+        self.assertEqual(root, self.root)
+        self.assertEqual(
+            [hit.text for hit in hits],
+            [PARAGRAPH_TWO, PARAGRAPH_ONE],
+        )
+        self.assertEqual(hits[0].score, 1.0)
+        self.assertEqual((hits[0].line_start, hits[0].line_end), (3, 3))
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_query_index_reflects_updated_retrieval_settings(
+            self, mock_post_json):
+        mock_post_json.side_effect = fake_post_json
+        self.write(NOTES_FILE, NOTES_TEXT)
+        self.retrieve(self.make_memory(), 'BRAVO please')
+        self.retrieve(self.make_memory(top_k=1), 'BRAVO please')
+
+        hits, _ = query_index(
+            self.root / 'memory' / 'memory.db', 'notes', 'BRAVO please'
+        )
+
+        self.assertEqual([hit.text for hit in hits], [PARAGRAPH_TWO])
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_query_index_rejects_stale_unknown_and_missing_index(
+            self, mock_post_json):
+        mock_post_json.side_effect = fake_post_json
+        self.write(NOTES_FILE, NOTES_TEXT)
+        self.retrieve(self.make_memory(), 'BRAVO please')
+        db = self.root / 'memory' / 'memory.db'
+
+        with self.assertRaises(ValueError) as err:
+            query_index(db, 'ghost', 'BRAVO please')
+        self.assertIn('unknown memory collection', str(err.exception))
+
+        with self.assertRaises(ValueError) as err:
+            query_index(self.root / 'missing.db', 'notes', 'BRAVO please')
+        self.assertIn('not found', str(err.exception))
+
+        self.write(NOTES_FILE, NOTES_TEXT + '\n\nCHARLIE segment.')
+        with self.assertRaises(ValueError) as err:
+            query_index(db, 'notes', 'BRAVO please')
+        self.assertIn('out of date', str(err.exception))
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_query_index_rejects_index_without_manifest(self, mock_post_json):
+        import sqlite3
+        mock_post_json.side_effect = fake_post_json
+        db = self.root / 'legacy.db'
+        connection = sqlite3.connect(db)
+        connection.executescript('''
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE chunks (
+                source TEXT, idx INT, text TEXT,
+                line_start INT, line_end INT, embedding BLOB
+            );
+        ''')
+        connection.commit()
+        connection.close()
+
+        with self.assertRaises(ValueError) as err:
+            query_index(db, 'notes', 'BRAVO please')
+
+        self.assertIn('no manifest', str(err.exception))
 
 
 class TestProcessPromptMemory(TestCase):

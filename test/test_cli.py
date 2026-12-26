@@ -794,6 +794,9 @@ class TestCliMemory(TestCase):
     def setUp(self):
         # the example db is a generated artifact: fresh build per test
         (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
+        (ROOT / 'examples' / 'features' / 'memory-citations.db').unlink(
+            missing_ok=True
+        )
 
     @patch('src.ai_template_runner.providers.post_json')
     def test_memory_notes_reach_the_prompt_in_relevance_order(
@@ -846,6 +849,139 @@ class TestCliMemory(TestCase):
 
         # the fingerprint still matches, so only the query and the chat run
         self.assertEqual(mock_post_json.call_count, after_build + 2)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_citations_example_includes_source_lines(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout = StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            cli([
+                'run', get_template('memory-citations'), 'offline runner',
+                '--print-prompt',
+            ])
+
+        output = stdout.getvalue()
+        self.assertIn('[memory-notes.txt:1-1]', output)
+        self.assertIn('RECALL fact', output)
+        self.assertIn('[memory-notes.txt:3-3]', output)
+        self.assertIn('NOTE fact', output)
+        self.assertNotIn('score=', output)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_prompt_has_no_citations_by_default(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout = StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            cli([
+                'run', get_template('memory'), 'offline runner',
+                '--print-prompt',
+            ])
+
+        self.assertNotIn('[memory-notes.txt:', stdout.getvalue())
+
+
+class TestCliMemoryCommand(TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / 'memory-notes.txt').write_text(
+            'RECALL fact: the template runner works offline.\n\n'
+            'NOTE fact: examples double as documentation.\n'
+        )
+        self.template = self.root / 'memory.md'
+        self.template.write_text('\n'.join([
+            '```toml',
+            '[provider]',
+            'base_url = "http://localhost:8080/v1/chat/completions"',
+            'model = "test-model"',
+            '[memory]',
+            'base_url = "http://localhost:8080/v1/embeddings"',
+            'model = "all-minilm"',
+            'source = "memory-notes.txt"',
+            'db = "memory.db"',
+            'chunk_size = 60',
+            'chunk_overlap = 10',
+            '[memory.notes]',
+            '```',
+            'Notes: {memory.notes}',
+            'Question: {question}',
+        ]))
+        self.db = self.root / 'memory.db'
+
+    def build_index(self):
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            cli(['run', str(self.template), 'offline runner'])
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_command_prints_chunks_with_score_and_lines(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+        self.build_index()
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['memory', 'notes', str(self.db), 'offline runner'])
+
+        output = stdout.getvalue()
+        self.assertIn('#1 score=1.000  memory-notes.txt:1-1\nRECALL fact', output)
+        self.assertIn('#2 score=0.000  memory-notes.txt:3-3\nNOTE fact', output)
+        self.assertEqual(stderr.getvalue(), '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_command_rejects_unknown_collection_and_missing_db(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+        self.build_index()
+
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['memory', 'ghost', str(self.db), 'offline runner'])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn('unknown memory collection "ghost"', stderr.getvalue())
+
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['memory', 'notes', str(self.root / 'missing.db'), 'q'])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn('memory index not found', stderr.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_command_reports_stale_index(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+        self.build_index()
+        (self.root / 'memory-notes.txt').write_text(
+            'RECALL fact changed\n\nNOTE fact changed\n'
+        )
+
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['memory', 'notes', str(self.db), 'offline runner'])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn('out of date', stderr.getvalue())
 
 
 class TestCliLogging(TestCase):
@@ -1236,4 +1372,5 @@ class TestCliPrintPrompt(TestCase):
         self.assertIn('[memory.notes] query: offline runner', diagnostics)
         self.assertIn('[memory.notes] chunks:', diagnostics)
         self.assertIn('score=', diagnostics)
-        self.assertIn('memory-notes.txt:0', diagnostics)
+        self.assertIn('memory-notes.txt:1-1', diagnostics)
+        self.assertIn('memory-notes.txt:3-3', diagnostics)
