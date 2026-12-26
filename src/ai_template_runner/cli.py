@@ -124,10 +124,10 @@ def cli(argv: list[str] = None):
     )
 
     run.add_argument(
-        "--dry-run",
+        "--print-prompt",
         action="store_true",
-        help="Render and print prompts (running [cmd]/[memory]) without "
-        "calling the model provider",
+        help="Render and print the final prompts (running [cmd]/[memory]) "
+        "without calling the model provider",
     )
 
     run.add_argument(
@@ -163,11 +163,11 @@ def cli(argv: list[str] = None):
     args = run.parse_intermixed_args(argv_left)
     args.rest.extend(verbatim)
 
-    if args.dry_run and args.quiet:
-        run.error('--dry-run cannot be combined with --quiet')
+    if args.print_prompt and args.quiet:
+        run.error('--print-prompt cannot be combined with --quiet')
 
-    if args.dry_run and args.test:
-        run.error('--dry-run cannot be combined with --test')
+    if args.print_prompt and args.test:
+        run.error('--print-prompt cannot be combined with --test')
 
     if args.verbose:
         log_level = logging.DEBUG
@@ -229,11 +229,11 @@ def cli(argv: list[str] = None):
                 print("User:", prompt)
                 print()
 
-            if args.dry_run:
+            if args.print_prompt:
                 if args.verbose:
                     build_payload(template.provider, prompt, system_prompt)
 
-                print("Dry run: model not called")
+                print("Print prompt: model not called")
             else:
                 response_json = llamacpp(template.provider, prompt, system_prompt)
                 ai_response = response_json["choices"][0]["message"]["content"]
