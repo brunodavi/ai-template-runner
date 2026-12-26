@@ -22,7 +22,7 @@ by executable examples in [`examples/features/`](../examples/features/).
 
 ```
 src/ai_template_runner/
-├── cli.py            # argparse entrypoint: run -q -t; ties the pipeline together
+├── cli.py            # argparse entrypoint: run -q -v -t --dry-run; ties the pipeline together
 ├── processor.py      # parse, extends inheritance, interpolation, validation guard
 ├── command.py        # lazy shell commands behind {cmd.*} placeholders
 ├── slots.py          # run-slot interpolation shared by [memory] query and [cmd] values
@@ -46,6 +46,10 @@ llamacpp(provider, ...)     → response JSON
 run_checks([test], text)    → PASS/FAIL, stderr, exit code
 render_out([out], text)     → stdout
 ```
+
+`--dry-run` takes the same path through prompt interpolation (so lazy
+`[cmd]`/`[memory]` placeholders run) and then prints the rendered prompts
+without calling the chat provider, `run_checks` or `render_out`.
 
 ## Decisions worth knowing
 
@@ -129,14 +133,17 @@ safe to use as build steps.
 to the package logger on every `cli()` call, formats one line as
 `%(levelname)-8s %(name)s: %(message)s` (no timestamp), and picks the level:
 default `INFO`, `--quiet` -> `ERROR`, `--verbose` -> `DEBUG` (the two flags are
-mutually exclusive; structured `--debug`/`--dry-run` inspection belongs to a
-separate feature). Modules log with `logging.getLogger(__name__)`; the handler is
-rebuilt per call so tests that redirect stderr capture the lines and repeated
-runs never duplicate handlers. Useful output stays raw: prompts, response and
-summary on stdout, PASS/FAIL and usage errors on stderr. Logs never carry
-prompt or response content. A rebuilt `[memory]` index logs
+mutually exclusive). Modules log with `logging.getLogger(__name__)`; the
+handler is rebuilt per call so tests that redirect stderr capture the lines
+and repeated runs never duplicate handlers. Useful output stays raw: prompts,
+response and summary on stdout, PASS/FAIL and usage errors on stderr. Default
+logs never carry prompt or response content. A rebuilt `[memory]` index logs
 `indexing <collection>: N file(s), M chunk(s) ... done` at INFO; an up-to-date
-index logs at DEBUG only.
+index logs at DEBUG only. `--verbose` opts into DEBUG diagnostics: raw TOML,
+`[cmd]` raw/interpolated command plus exit code and stdout/stderr,
+`[memory]` query and retrieved chunks (score/source/index), and the provider
+payload. `--dry-run` reuses those diagnostics with `--verbose` while skipping
+the chat request; it is rejected with `--quiet` and `--test`.
 
 ### One provider, one URL
 
