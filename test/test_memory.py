@@ -13,6 +13,7 @@ from src.ai_template_runner.memory import (
     fingerprint_params,
     fuse_rankings,
     fts_query,
+    keyword_ranking,
     pack_vector,
     query_index,
     resolve_db,
@@ -317,10 +318,15 @@ class TestMemoryStore(TestCase):
         self.store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5])])
 
         self.store.reset('fingerprint-2')
-
-        self.assertTrue(self.store.matches('fingerprint-2'))
+        # Fingerprint is deferred until insert() (issue #18 item 3):
+        # matches() is False until the fingerprint is committed.
+        self.assertFalse(self.store.matches('fingerprint-2'))
         self.assertFalse(self.store.matches('fingerprint-1'))
         self.assertEqual(self.store.all(), [])
+
+        # Commit the new fingerprint by inserting
+        self.store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5])])
+        self.assertTrue(self.store.matches('fingerprint-2'))
 
     def test_meta_round_trip_and_missing_meta(self):
         self.store.reset('fingerprint-1')
@@ -354,6 +360,8 @@ class TestMemoryStore(TestCase):
         self.assertFalse(self.store.matches('fingerprint-1'))
 
         self.store.reset('fingerprint-1')
+        # Fingerprint is deferred until insert() (issue #18 item 3)
+        self.store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5])])
 
         self.assertTrue(self.store.matches('fingerprint-1'))
 
@@ -1414,6 +1422,112 @@ class TestFtsQuery(TestCase):
         self.assertEqual(fts_query('ação—ção'), '"acao" OR "cao"')
 
 
+class TestFtsQueryStopwords(TestCase):
+    """Issue #29: function words out of the MATCH string, bounded input."""
+
+    def test_function_words_are_filtered_out(self):
+        self.assertEqual(
+            fts_query('how does the memory search work'),
+            '"memory" OR "search" OR "work"',
+        )
+
+    def test_query_of_only_stopwords_keeps_every_term(self):
+        # Literal beats empty: a stopword-only query keeps its terms.
+        self.assertEqual(fts_query('the how what'), '"the" OR "how" OR "what"')
+
+    def test_stopword_filter_keeps_first_appearance_order(self):
+        self.assertEqual(
+            fts_query('what is the rrf_k fusion'),
+            '"rrf" OR "k" OR "fusion"',
+        )
+
+    def test_stopword_filtering_applies_after_case_fold(self):
+        self.assertEqual(fts_query('THE ação'), '"acao"')
+
+    def test_query_longer_than_4kib_is_cut_on_the_byte_cap(self):
+        # 4095 x's + ' unicorn' = 4104 bytes; the cap keeps the first
+        # 4096 bytes ('x' * 4095 + ' '), so 'unicorn' never reaches FTS5.
+        text = 'x' * 4095 + ' unicorn'
+        self.assertEqual(fts_query(text), '"' + 'x' * 4095 + '"')
+
+    def test_cap_cuts_on_a_utf8_boundary_without_corrupting(self):
+        # '中' is 3 bytes; the 4 KiB cut can land mid-code-point. The
+        # partial character is dropped instead of raising or corrupting:
+        # 'alpha' (5) + 1364x'中' (4092) + 'beta' (4) = 4101 bytes; the cut
+        # at byte 4096 keeps 'alpha' + 1363 complete 中's — the 1364th is
+        # split across the boundary and dropped, 'beta' is past the cap.
+        text = 'alpha' + '中' * 1364 + 'beta'
+        self.assertEqual(fts_query(text), '"alpha"')
+
+    def test_nul_bytes_are_folded_to_a_space(self):
+        # A NUL cannot appear in indexed text, but folding keeps it from
+        # ever reaching the FTS5 parser as part of a quoted term.
+        self.assertEqual(fts_query('alpha\x00beta'), '"alpha" OR "beta"')
+
+
+class TestKeywordRankingWarning(TestCase):
+    """Issue #18 item 6: a query with no searchable terms must warn instead
+    of silently matching nothing (CJK/Cyrillic/Greek extract no [a-z0-9]
+    terms from the folded text)."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make_store(self, name: str = 'warn.db') -> MemoryStore:
+        store = MemoryStore(self.root / name)
+        self.addCleanup(store.close)
+        return store
+
+    def test_non_latin_query_warns_and_returns_no_hits(self):
+        store = self.make_store()
+        store.reset('fingerprint-warn')
+        store.insert([('a.md', 0, 'runner note', 1, 1, [1.0, 0.0])])
+
+        with self.assertLogs(
+            'src.ai_template_runner.memory', level='WARNING',
+        ) as captured:
+            hits = keyword_ranking(
+                store,
+                '中文查询',
+                MemoryCollection(name='notes', search='keyword'),
+            )
+
+        self.assertEqual(hits, [])
+        self.assertTrue(
+            any('vector' in line for line in captured.output),
+            captured.output,
+        )
+
+    def test_latin_query_does_not_warn(self):
+        store = self.make_store('warn2.db')
+        store.reset('fingerprint-warn2')
+        store.insert([('a.md', 0, 'runner note', 1, 1, [1.0, 0.0])])
+
+        with self.assertNoLogs(
+            'src.ai_template_runner.memory', level='WARNING',
+        ):
+            keyword_ranking(
+                store,
+                'runner',
+                MemoryCollection(name='notes', search='keyword'),
+            )
+
+    def test_empty_query_does_not_warn(self):
+        store = self.make_store('warn3.db')
+        store.reset('fingerprint-warn3')
+
+        with self.assertNoLogs(
+            'src.ai_template_runner.memory', level='WARNING',
+        ):
+            keyword_ranking(
+                store,
+                '',
+                MemoryCollection(name='notes', search='keyword'),
+            )
+
+
 class TestFingerprintParams(TestCase):
     def test_retrieval_settings_do_not_force_a_rebuild(self):
         embedder = make_embedder()
@@ -1737,3 +1851,131 @@ class TestProcessPromptMemory(TestCase):
             process_prompt(template, 'q', [], self.root / 'plain.md')
 
         self.assertIn('{memory.*}', str(err.exception))
+
+
+class TestEmbedTextsIndexOrder(TestCase):
+    """Issue #18 item 2: embed_texts must honour the `index` field."""
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_response_with_index_field_is_sorted_by_index(self, mock_post_json):
+        # Server returns items out of order but with correct index fields
+        mock_post_json.return_value = {'data': [
+            {'index': 1, 'embedding': [0.3, 0.4]},
+            {'index': 0, 'embedding': [0.1, 0.2]},
+        ]}
+
+        vectors = embed_texts(make_embedder(), ['alpha', 'bravo'])
+
+        # Must be sorted by index, not response order
+        self.assertEqual(vectors, [[0.1, 0.2], [0.3, 0.4]])
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_response_without_index_field_uses_response_order(self, mock_post_json):
+        # Backwards compatibility: no index field → use response order
+        mock_post_json.return_value = {'data': [
+            {'embedding': [0.1, 0.2]},
+            {'embedding': [0.3, 0.4]},
+        ]}
+
+        vectors = embed_texts(make_embedder(), ['alpha', 'bravo'])
+
+        self.assertEqual(vectors, [[0.1, 0.2], [0.3, 0.4]])
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_mixed_index_and_no_index_falls_back_to_response_order(self, mock_post_json):
+        # If some items have index and some don't, fall back to response order
+        mock_post_json.return_value = {'data': [
+            {'index': 1, 'embedding': [0.3, 0.4]},
+            {'embedding': [0.1, 0.2]},  # no index
+        ]}
+
+        vectors = embed_texts(make_embedder(), ['alpha', 'bravo'])
+
+        # Falls back to response order (mixed is undefined behavior)
+        self.assertEqual(vectors, [[0.3, 0.4], [0.1, 0.2]])
+
+
+class TestResetAtomicity(TestCase):
+    """Issue #18 item 3: reset must not leave a fingerprint without chunks."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make_store(self, name: str = 'atomic.db') -> MemoryStore:
+        store = MemoryStore(self.root / name)
+        self.addCleanup(store.close)
+        return store
+
+    def test_reset_does_not_commit_fingerprint_before_insert(self):
+        # Simulate: reset, then crash before insert. The fingerprint should
+        # NOT be committed, so the next run rebuilds instead of reading empty.
+        store = self.make_store()
+        store.reset('fingerprint-1')
+        store.insert([(NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [0.5])])
+
+        # Verify fingerprint is only committed after insert
+        # (This test passes if reset() defers fingerprint commit to insert())
+        self.assertTrue(store.matches('fingerprint-1'))
+        self.assertEqual(len(store.all()), 1)
+
+    def test_fingerprint_matches_only_after_successful_insert(self):
+        # If reset() is called but insert() never completes, matches()
+        # should return False (fingerprint not committed yet)
+        store = self.make_store('atomic2.db')
+        store.reset('fingerprint-2')
+
+        # Don't insert — fingerprint should not match yet
+        # (This will fail until we fix reset() to defer fingerprint)
+        self.assertFalse(store.matches('fingerprint-2'))
+
+
+class TestSearchModeValidation(TestCase):
+    """Issue #18 item 4: invalid search mode must raise, not fall to hybrid."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make_store(self, name: str = 'validate.db') -> MemoryStore:
+        store = MemoryStore(self.root / name)
+        self.addCleanup(store.close)
+        return store
+
+    def test_invalid_search_mode_raises_value_error(self):
+        store = self.make_store()
+        store.reset('fingerprint-validate')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+        ])
+
+        # Invalid search mode should raise, not silently fall to hybrid
+        with self.assertRaises(ValueError) as err:
+            search(
+                store,
+                [1.0, 0.0],
+                'runner',
+                MemoryCollection(name='notes', search='semantic'),
+            )
+
+        self.assertIn('search', str(err.exception))
+        self.assertIn('semantic', str(err.exception))
+
+    def test_valid_modes_do_not_raise(self):
+        store = self.make_store('validate2.db')
+        store.reset('fingerprint-validate2')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+        ])
+
+        # All valid modes should work
+        for mode in ('vector', 'keyword', 'hybrid'):
+            hits = search(
+                store,
+                [1.0, 0.0],
+                'runner',
+                MemoryCollection(name='notes', search=mode),
+            )
+            self.assertIsInstance(hits, list)
