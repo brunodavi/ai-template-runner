@@ -986,3 +986,245 @@ class TestCliLogging(TestCase):
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn('not allowed with argument', stderr.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_verbose_logs_cmd_execution_details(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.return_value = make_post_json()
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli([
+                'run', get_template('command'), 'My Question', '--verbose'
+            ])
+
+        diagnostics = stderr.getvalue()
+        self.assertIn('DEBUG', diagnostics)
+        self.assertIn('[cmd] message raw: echo hello', diagnostics)
+        self.assertIn('[cmd] message interpolated: echo hello', diagnostics)
+        self.assertIn('[cmd] message exit code: 0', diagnostics)
+        self.assertIn('[cmd] message stdout: hello', diagnostics)
+        self.assertIn(
+            '[cmd] slot interpolated: echo My Question interpolated',
+            diagnostics,
+        )
+        self.assertIn('provider payload:', diagnostics)
+        self.assertIn('"model": "lfm230m"', diagnostics)
+        self.assertIn('TESTING', stdout.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_verbose_logs_raw_toml(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.return_value = make_post_json()
+
+        stderr = StringIO()
+
+        with redirect_stdout(StringIO()), redirect_stderr(stderr):
+            cli(['run', get_template('command'), 'My Question', '--verbose'])
+
+        diagnostics = stderr.getvalue()
+        self.assertIn('TOML', diagnostics)
+        self.assertIn('[cmd]', diagnostics)
+        self.assertIn("message = 'echo hello'", diagnostics)
+
+
+class TestCliDryRun(TestCase):
+    def setUp(self):
+        (ROOT / 'examples' / 'features' / 'memory.db').unlink(missing_ok=True)
+
+    def setup_dir(self, files: dict[str, str]) -> Path:
+        from tempfile import TemporaryDirectory
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        for name, content in files.items():
+            (Path(tmp.name) / name).write_text(content)
+
+        return Path(tmp.name)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_dry_run_prints_prompts_without_calling_provider(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('system'), 'My Question', '--dry-run'])
+
+        mock_post_json.assert_not_called()
+        output = stdout.getvalue()
+        self.assertIn('Running template: system.md', output)
+        self.assertIn('System:', output)
+        self.assertIn('User:', output)
+        self.assertIn('Command output:', output)
+        self.assertIn('hello', output)
+        self.assertIn('My Question', output)
+        self.assertIn('Dry run: model not called', output)
+        self.assertNotIn('AI:', output)
+        self.assertNotIn('TESTING', output)
+        self.assertEqual(stderr.getvalue(), '')
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_dry_run_executes_cmd_but_never_calls_provider(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        stdout = StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            cli(['run', get_template('command'), 'My Question', '--dry-run'])
+
+        mock_post_json.assert_not_called()
+        output = stdout.getvalue()
+        self.assertIn('hello', output)
+        self.assertIn('My Question interpolated', output)
+        self.assertIn('Dry run: model not called', output)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_dry_run_retrieves_memory_without_calling_chat(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout = StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            cli([
+                'run', get_template('memory'), 'offline runner', '--dry-run'
+            ])
+
+        self.assertGreater(mock_post_json.call_count, 0)
+        for call in mock_post_json.call_args_list:
+            payload = call.args[1]
+            self.assertIn('input', payload)
+            self.assertNotIn('messages', payload)
+
+        output = stdout.getvalue()
+        self.assertIn('RECALL fact', output)
+        self.assertIn('Dry run: model not called', output)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_dry_run_batch_renders_all_templates_without_provider(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        directory = self.setup_dir(
+            {
+                'a.md': '\n'.join(PROVIDER_BLOCK + ['prompt a']),
+                'b.md': '\n'.join(PROVIDER_BLOCK + ['prompt b']),
+            }
+        )
+
+        stdout = StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(StringIO()):
+            cli(['run', f'{directory}/*.md', '--dry-run'])
+
+        mock_post_json.assert_not_called()
+        output = stdout.getvalue()
+        self.assertIn('Running template: a.md', output)
+        self.assertIn('Running template: b.md', output)
+        self.assertIn('prompt a', output)
+        self.assertIn('prompt b', output)
+        self.assertEqual(output.count('Dry run: model not called'), 2)
+        self.assertIn('summary: 2/2 templates ok', output)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_dry_run_error_exits_1_without_calling_provider(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        directory = self.setup_dir(
+            {
+                'bad.md': '\n'.join(PROVIDER_BLOCK + ['prompt {2}']),
+            }
+        )
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                cli(['run', f'{directory}/bad.md', 'only-one', '--dry-run'])
+
+        self.assertEqual(raised.exception.code, 1)
+        mock_post_json.assert_not_called()
+        self.assertIn('not enough args', stderr.getvalue())
+
+    def test_dry_run_and_quiet_are_mutually_exclusive(self):
+        stderr = StringIO()
+
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['run', get_template('hello'), '--dry-run', '--quiet'])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn('--dry-run', stderr.getvalue())
+        self.assertIn('--quiet', stderr.getvalue())
+
+    def test_dry_run_and_test_are_mutually_exclusive(self):
+        stderr = StringIO()
+
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            cli(['run', get_template('hello'), '--dry-run', '--test'])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn('--dry-run', stderr.getvalue())
+        self.assertIn('--test', stderr.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_verbose_dry_run_logs_cmd_toml_and_payload(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli([
+                'run', get_template('command'), 'My Question',
+                '--dry-run', '--verbose',
+            ])
+
+        mock_post_json.assert_not_called()
+        output = stdout.getvalue()
+        diagnostics = stderr.getvalue()
+        self.assertIn('My Question interpolated', output)
+        self.assertIn('Dry run: model not called', output)
+        self.assertIn('DEBUG', diagnostics)
+        self.assertIn('TOML', diagnostics)
+        self.assertIn('[cmd] message raw: echo hello', diagnostics)
+        self.assertIn('[cmd] message exit code: 0', diagnostics)
+        self.assertIn('[cmd] message stdout: hello', diagnostics)
+        self.assertIn('provider payload:', diagnostics)
+        self.assertIn('"model": "lfm230m"', diagnostics)
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_verbose_dry_run_logs_memory_query_and_chunks(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli([
+                'run', get_template('memory'), 'offline runner',
+                '--dry-run', '--verbose',
+            ])
+
+        for call in mock_post_json.call_args_list:
+            self.assertNotIn('messages', call.args[1])
+
+        diagnostics = stderr.getvalue()
+        self.assertIn('DEBUG', diagnostics)
+        self.assertIn('[memory.notes] query: offline runner', diagnostics)
+        self.assertIn('[memory.notes] chunks:', diagnostics)
+        self.assertIn('score=', diagnostics)
+        self.assertIn('memory-notes.txt:0', diagnostics)
