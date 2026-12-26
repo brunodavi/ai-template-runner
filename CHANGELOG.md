@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] - 2026-12-25
+
+### Fixed
+
+- Source distribution builds now use the POSIX pax tar format required by PyPI: `[build-system]` requires `uv_build>=0.13.0,<0.15.0`, so `uv build` selects a `uv_build` backend that uses `tar-codec` instead of an older GNU-style sdist. Wheel contents and runtime behavior are unchanged.
+
 ## [1.10.0] - 2026-12-25
 
 ### Added
