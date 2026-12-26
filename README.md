@@ -175,6 +175,10 @@ max_chars = 2048              # injected context budget
 min_score = 0.0               # minimum relevance filter; 0 keeps it predictable
 citations = false             # true prefixes each chunk with [source:line-line]
 
+search = 'vector'             # 'vector' | 'keyword' | 'hybrid' retrieval mode
+fusion = 'rrf'                # how the hybrid mode merges both rankings
+rrf_k = 60                    # RRF constant: score = sum of 1 / (rrf_k + rank)
+
 [memory.extras]               # extra payload for the endpoint, like [provider.extras]
 
 [memory.notes]                # collection: an empty table inherits every [memory] setting
@@ -214,6 +218,15 @@ How the retrieval works:
   ranges (a chunk spanning several paragraphs reports the first-to-last line range; a
   windowed chunk keeps its paragraph range). The score never enters the prompt. See
   [`examples/features/memory-citations.md`](examples/features/memory-citations.md).
+- **Search modes:** `search = 'vector'` (the default) ranks chunks by cosine similarity with
+  the query embedding. `search = 'keyword'` adds a zero-dependency lexical leg: the index
+  keeps an FTS5 table (sqlite3 native, BM25 scoring) and the query terms are normalized
+  (case/diacritics folded, punctuation split, duplicates collapsed) before matching.
+  `search = 'hybrid'` runs both legs and merges the rankings with reciprocal rank fusion
+  (`fusion = 'rrf'`, the only fusion): each leg contributes `1 / (rrf_k + rank)` per chunk,
+  ranks start at 1, and `top_k`/`max_chars` apply to the fused list. `min_score` only filters
+  the vector leg — keyword and fused ranks have no comparable score scale. See
+  [`examples/features/memory-hybrid.md`](examples/features/memory-hybrid.md).
 - **Inspecting an index without a template:** `ait memory <collection> <db> <query>` embeds the
   query and runs the same retrieval pipeline as `{memory.<collection>}`, printing each hit as
   `#N score=...  source:start-end` plus its text. The embedder and retrieval settings come from
@@ -244,9 +257,9 @@ embedding model (single-run evidence, phone CPU):
 - **A `min_score` set above the conversation's hit level renders `{memory.notes}` empty** —
   off-topic questions produced an empty context and the chat model answered without notes.
   Keep `min_score = 0.0` (default) unless you intentionally want the quality gate.
-- **Retuning retrieval knobs never re-embeds.** `top_k`, `min_score` and `max_chars` are
-  outside the index fingerprint: change them freely between runs. Editing the notes, the
-  chunking parameters or the embeddings model is what triggers a rebuild.
+- **Retuning retrieval knobs never re-embeds.** `top_k`, `min_score`, `max_chars`, `search`,
+  `fusion` and `rrf_k` are outside the index fingerprint: change them freely between runs.
+  Editing the notes, the chunking parameters or the embeddings model is what triggers a rebuild.
 
 A template can inherit configuration, commands, and prompts from another template with a top-level `extends` key placed before any TOML table:
 
