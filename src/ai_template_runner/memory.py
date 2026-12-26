@@ -20,6 +20,7 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+import unicodedata
 
 from . import providers
 from .command import CommandView
@@ -146,7 +147,7 @@ def unpack_vector(blob: bytes) -> list[float]:
     return values.tolist()
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def fingerprint(paths: list[Path], params: dict) -> str:
@@ -172,8 +173,9 @@ def fingerprint(paths: list[Path], params: dict) -> str:
 def fingerprint_params(collection: MemoryCollection, embedder: MemoryEmbedder) -> dict:
     """The parameters that decide whether the index must be rebuilt.
 
-    Retrieval-only settings (top_k, min_score, max_chars, batch_size) are
-    deliberately absent: they do not require re-embedding anything.
+    Retrieval-only settings (top_k, min_score, max_chars, batch_size,
+    search, fusion, rrf_k) are deliberately absent: they do not require
+    re-embedding anything.
     """
     return {
         'schema': SCHEMA_VERSION,
@@ -236,7 +238,9 @@ class MemoryStore:
 
     matches() reads the stored fingerprint without creating the file;
     reset() unlinks first so a corrupted database cannot block the rebuild;
-    rows keep their float32 vectors as blobs.
+    rows keep their float32 vectors as blobs, and a parallel FTS5 table
+    (chunks_fts) mirrors the chunk texts for the keyword/hybrid search
+    modes.
     """
 
     def __init__(self, path: Path):
@@ -290,6 +294,7 @@ class MemoryStore:
         connection.executescript('''
             DROP TABLE IF EXISTS meta;
             DROP TABLE IF EXISTS chunks;
+            DROP TABLE IF EXISTS chunks_fts;
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE chunks (
                 source TEXT,
@@ -298,6 +303,14 @@ class MemoryStore:
                 line_start INT,
                 line_end INT,
                 embedding BLOB
+            );
+            CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                text,
+                source UNINDEXED,
+                idx UNINDEXED,
+                line_start UNINDEXED,
+                line_end UNINDEXED,
+                tokenize = 'unicode61 remove_diacritics 2'
             );
         ''')
         connection.execute(
@@ -310,7 +323,8 @@ class MemoryStore:
             self,
             rows: list[tuple[str, int, str, int, int, list[float]]],
         ) -> None:
-        self._connect().executemany(
+        connection = self._connect()
+        connection.executemany(
             'INSERT INTO chunks '
             '(source, idx, text, line_start, line_end, embedding) '
             'VALUES (?, ?, ?, ?, ?, ?)',
@@ -319,7 +333,25 @@ class MemoryStore:
                 for source, idx, text, line_start, line_end, vector in rows
             ],
         )
-        self._connect().commit()
+        connection.executemany(
+            'INSERT INTO chunks_fts (text, source, idx, line_start, line_end) '
+            'VALUES (?, ?, ?, ?, ?)',
+            [
+                (text, source, idx, line_start, line_end)
+                for source, idx, text, line_start, line_end, _ in rows
+            ],
+        )
+        connection.commit()
+
+    def keyword(self, query: str) -> list[tuple]:
+        """FTS5 keyword rows, best match first (bm25 is negative)."""
+        return self._connect().execute(
+            'SELECT source, idx, text, line_start, line_end, '
+            'bm25(chunks_fts) AS rank '
+            'FROM chunks_fts WHERE chunks_fts MATCH ? '
+            'ORDER BY bm25(chunks_fts) ASC, source, idx',
+            (query,),
+        ).fetchall()
 
     def all(self) -> list[tuple[str, int, str, int, int, list[float]]]:
         rows = self._connect().execute(
@@ -351,6 +383,9 @@ SETTING_KEYS = (
     'max_chars',
     'min_score',
     'citations',
+    'search',
+    'fusion',
+    'rrf_k',
 )
 
 MEMORY_KEYS = set(SETTING_KEYS) | {'base_url', 'model', 'extras'}
@@ -361,6 +396,7 @@ INTEGER_KEYS = (
     'batch_size',
     'top_k',
     'max_chars',
+    'rrf_k',
 )
 
 
@@ -465,6 +501,21 @@ def _validate_collection(name: str, values: dict) -> None:
                 f'[memory.{name}] {key} must be a string, got {values[key]!r}'
             )
 
+    if 'search' in values:
+        value = values['search']
+        if value not in ('vector', 'keyword', 'hybrid'):
+            raise ValueError(
+                f'[memory.{name}] search must be one of '
+                f'\'vector\', \'keyword\' or \'hybrid\', got {value!r}'
+            )
+
+    if 'fusion' in values:
+        value = values['fusion']
+        if value != 'rrf':
+            raise ValueError(
+                f'[memory.{name}] fusion must be \'rrf\', got {value!r}'
+            )
+
     if values.get('chunk_overlap', 0) >= values.get('chunk_size', 1):
         raise ValueError(
             f'[memory.{name}] chunk_overlap must be smaller than chunk_size'
@@ -562,12 +613,36 @@ def embed_texts(
     return vectors
 
 
-def search_hits(
+def fts_query(text: str) -> str:
+    """Deterministic FTS5 MATCH string for a free-text query.
+
+    Lowercases, folds diacritics (the index tokenizer does the same with
+    `remove_diacritics 2`), keeps alphanumeric runs whole (`v1`, `v12`),
+    drops duplicates and quotes every term — raw punctuation would be
+    FTS5 syntax. Returns '' when there is nothing to search for, so the
+    keyword leg is skipped instead of raising on an empty MATCH.
+    """
+    folded = unicodedata.normalize('NFD', text.lower())
+    stripped = ''.join(
+        char for char in folded if unicodedata.category(char) != 'Mn'
+    )
+
+    seen = set()
+    terms = []
+    for term in re.findall(r'[a-z0-9]+', stripped):
+        if term not in seen:
+            seen.add(term)
+            terms.append(term)
+
+    return ' OR '.join(f'"{term}"' for term in terms)
+
+
+def vector_ranking(
         store: MemoryStore,
         query_vector: list[float],
         collection: MemoryCollection,
     ) -> list[RetrievalHit]:
-    """Rank, filter and budget the stored chunks into retrieval hits."""
+    """Every stored chunk scored by cosine, best first, min_score applied."""
     scored = []
     for source, idx, text, line_start, line_end, vector in store.all():
         if len(vector) != len(query_vector):
@@ -585,18 +660,132 @@ def search_hits(
             )
 
     scored.sort(key=lambda hit: (-hit.score, hit.source, hit.idx))
+    return scored
 
-    hits = []
+
+def keyword_ranking(
+        store: MemoryStore,
+        query_text: str,
+        collection: MemoryCollection,
+    ) -> list[RetrievalHit]:
+    """BM25 ranking of the chunks that match the query terms.
+
+    bm25() is negative (more negative = better), so the rows come back
+    best-first; the hit score is negated to keep the everywhere-else
+    "higher is better" convention.
+    """
+    query = fts_query(query_text)
+    if not query:
+        return []
+
+    return [
+        RetrievalHit(-rank, source, idx, line_start, line_end, text)
+        for source, idx, text, line_start, line_end, rank
+        in store.keyword(query)
+    ]
+
+
+def fuse_rankings(
+        rankings: list[list[RetrievalHit]],
+        rrf_k: int = 60,
+    ) -> list[RetrievalHit]:
+    """Reciprocal rank fusion: score = sum of 1 / (rrf_k + rank).
+
+    Ranks start at 1 and chunks are fused by identity (source, idx);
+    a chunk missing from a ranking simply does not earn that leg's
+    contribution. Ties break by (source, idx) like every other ranking.
+    """
+    scores: dict[tuple[str, int], float] = {}
+    hits: dict[tuple[str, int], RetrievalHit] = {}
+
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking, 1):
+            key = (hit.source, hit.idx)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (rrf_k + rank)
+            hits.setdefault(key, hit)
+
+    fused = [
+        RetrievalHit(
+            scores[key],
+            hit.source,
+            hit.idx,
+            hit.line_start,
+            hit.line_end,
+            hit.text,
+        )
+        for key, hit in hits.items()
+    ]
+
+    fused.sort(key=lambda hit: (-hit.score, hit.source, hit.idx))
+    return fused
+
+
+def apply_budget(
+        hits: list[RetrievalHit],
+        collection: MemoryCollection,
+    ) -> list[RetrievalHit]:
+    """Cut the ranked hits to top_k, then to the max_chars context budget."""
+    hits = hits[:collection.top_k]
+
+    budgeted = []
     total = 0
-    for hit in scored[:collection.top_k]:
-        separation = len(CONTEXT_JOIN) if hits else 0
-        if hits and total + separation + len(hit.text) > collection.max_chars:
+    for hit in hits:
+        separation = len(CONTEXT_JOIN) if budgeted else 0
+        if budgeted and total + separation + len(hit.text) > collection.max_chars:
             break
 
-        hits.append(hit)
+        budgeted.append(hit)
         total += separation + len(hit.text)
 
-    return hits
+    return budgeted
+
+
+def search(
+        store: MemoryStore,
+        query_vector: list[float],
+        query_text: str,
+        collection: MemoryCollection,
+    ) -> list[RetrievalHit]:
+    """Dispatch the retrieval mode declared by the collection.
+
+    'vector' scores chunks by cosine; 'keyword' ranks them with FTS5
+    BM25; 'hybrid' fuses both rankings with RRF. top_k and max_chars
+    apply to the final list; min_score only filters the vector leg.
+    """
+    if collection.search == 'vector':
+        return apply_budget(
+            vector_ranking(store, query_vector, collection),
+            collection,
+        )
+
+    if collection.search == 'keyword':
+        return apply_budget(
+            keyword_ranking(store, query_text, collection),
+            collection,
+        )
+
+    return apply_budget(
+        fuse_rankings(
+            [
+                vector_ranking(store, query_vector, collection),
+                keyword_ranking(store, query_text, collection),
+            ],
+            collection.rrf_k,
+        ),
+        collection,
+    )
+
+
+def search_hits(
+        store: MemoryStore,
+        query_vector: list[float],
+        collection: MemoryCollection,
+    ) -> list[RetrievalHit]:
+    """Rank, filter and budget the stored chunks into retrieval hits."""
+    return apply_budget(
+        vector_ranking(store, query_vector, collection),
+        collection,
+    )
 
 
 def build_manifest(
@@ -686,7 +875,7 @@ def query_index(
             )
 
         query_vector = embed_texts(embedder, [query_text])[0]
-        hits = search_hits(store, query_vector, collection)
+        hits = search(store, query_vector, query_text, collection)
         root = manifest.get('root')
 
         return hits, Path(root) if root else None
@@ -789,7 +978,7 @@ class MemorySession:
             query_text = self._interpolate_query(collection)
             query_vector = embed_texts(self._memory.embedder, [query_text])[0]
 
-            hits = self._search(store, query_vector, collection)
+            hits = self._search(store, query_vector, query_text, collection)
             return render_context(hits, collection, root)
         finally:
             store.close()
@@ -798,9 +987,10 @@ class MemorySession:
             self,
             store: MemoryStore,
             query_vector: list[float],
+            query_text: str,
             collection: MemoryCollection,
         ) -> list[RetrievalHit]:
-        hits = search_hits(store, query_vector, collection)
+        hits = search(store, query_vector, query_text, collection)
         root = self._template_path.parent if self._template_path else None
 
         logger.debug(

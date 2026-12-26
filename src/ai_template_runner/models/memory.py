@@ -42,6 +42,9 @@ class MemoryCollection:
     max_chars: int = 2048
     min_score: float = 0.0
     citations: bool = False
+    search: str = 'vector'
+    fusion: str = 'rrf'
+    rrf_k: int = 60
 
 
 @dataclass
