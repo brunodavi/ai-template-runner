@@ -792,7 +792,7 @@ class TestCliRunTemplates(TestCase):
 
 def remove_generated_memory_dbs():
     """Delete the memory indexes generated in place by the example suite."""
-    for name in ('memory.db', 'memory-citations.db'):
+    for name in ('memory.db', 'memory-citations.db', 'memory-hybrid.db'):
         (ROOT / 'examples' / 'features' / name).unlink(missing_ok=True)
 
 
@@ -834,6 +834,34 @@ class TestCliMemory(TestCase):
         prompt = mock_post_json.call_args_list[2].args[1]['messages'][1]['content']
         self.assertIn('offline runner', prompt)
         self.assertIn('RECALL fact', prompt)
+        self.assertLess(prompt.index('RECALL fact'), prompt.index('NOTE fact'))
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_memory_hybrid_example_fuses_without_extra_http_calls(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        output = StringIO()
+
+        with redirect_stdout(output), redirect_stderr(StringIO()):
+            cli(['run', get_template('memory-hybrid'), 'offline runner'])
+
+        # chunk batch + query embedding + chat: FTS5 runs inside the
+        # sqlite index, so hybrid adds no HTTP calls over vector-only
+        self.assertEqual(mock_post_json.call_count, 3)
+
+        self.assertEqual(
+            mock_post_json.call_args_list[1].args[1]['input'],
+            ['offline runner'],
+        )
+
+        prompt = mock_post_json.call_args_list[2].args[1]['messages'][1]['content']
+        self.assertIn('RECALL fact', prompt)
+        self.assertIn('NOTE fact', prompt)
+        # 'offline runner' matches the RECALL note on both legs, so the
+        # fused ranking keeps it ahead of the NOTE note
         self.assertLess(prompt.index('RECALL fact'), prompt.index('NOTE fact'))
 
     @patch('src.ai_template_runner.providers.post_json')
@@ -911,6 +939,9 @@ class TestCliMemoryCleanup(TestCase):
         )
         self.assertFalse(
             (ROOT / 'examples' / 'features' / 'memory-citations.db').exists()
+        )
+        self.assertFalse(
+            (ROOT / 'examples' / 'features' / 'memory-hybrid.db').exists()
         )
 
 

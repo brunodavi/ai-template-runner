@@ -10,17 +10,25 @@ from src.ai_template_runner.memory import (
     cosine,
     embed_texts,
     fingerprint,
+    fingerprint_params,
+    fuse_rankings,
+    fts_query,
     pack_vector,
     query_index,
     resolve_db,
     resolve_sources,
+    search,
     search_hits,
     session,
     unpack_vector,
 )
 from src.ai_template_runner.memory import MemoryStore
 from src.ai_template_runner.command import Command
-from src.ai_template_runner.models.memory import MemoryCollection, MemoryEmbedder
+from src.ai_template_runner.models.memory import (
+    MemoryCollection,
+    MemoryEmbedder,
+    RetrievalHit,
+)
 from src.ai_template_runner.processor import (
     process_prompt,
     process_system_prompt,
@@ -349,6 +357,75 @@ class TestMemoryStore(TestCase):
 
         self.assertTrue(self.store.matches('fingerprint-1'))
 
+    def test_reset_creates_the_fts5_index(self):
+        import sqlite3
+
+        self.store.reset('fingerprint-1')
+
+        connection = self.store._connect()
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+
+        self.assertIn('chunks', tables)
+        self.assertIn('chunks_fts', tables)
+
+    def test_insert_makes_chunks_searchable_by_keyword(self):
+        self.store.reset('fingerprint-1')
+        self.store.insert([
+            (NOTES_FILE, 0, 'The café opens at noon.', 1, 1, [1.0, 0.0]),
+            (NOTES_FILE, 1, 'Nothing about tea here.', 2, 2, [0.0, 1.0]),
+        ])
+
+        rows = self.store._connect().execute(
+            "SELECT source, idx FROM chunks_fts "
+            "WHERE chunks_fts MATCH '\"cafe\"' "
+            'ORDER BY bm25(chunks_fts)',
+        ).fetchall()
+
+        self.assertEqual(rows, [(NOTES_FILE, 0)])
+
+    def test_schema_two_index_reports_no_match_and_rebuilds_with_fts(self):
+        import sqlite3
+
+        path = self.root / 'db' / 'memory.db'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path)
+        connection.executescript('''
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE chunks (
+                source TEXT,
+                idx INT,
+                text TEXT,
+                line_start INT,
+                line_end INT,
+                embedding BLOB
+            );
+            INSERT INTO meta (key, value) VALUES ('fingerprint', 'old-schema-2');
+        ''')
+        connection.commit()
+        connection.close()
+
+        self.store = MemoryStore(path)
+        self.addCleanup(self.store.close)
+
+        self.assertFalse(self.store.matches('any-fingerprint'))
+
+        self.store.reset('fingerprint-3')
+        self.store.insert([
+            (NOTES_FILE, 0, PARAGRAPH_ONE, 1, 1, [1.0, 0.0]),
+        ])
+
+        rows = self.store._connect().execute(
+            "SELECT source, idx FROM chunks_fts "
+            "WHERE chunks_fts MATCH '\"article\"'",
+        ).fetchall()
+
+        self.assertEqual(rows, [(NOTES_FILE, 0)])
+
 
 class TestEmbedTexts(TestCase):
     @patch('src.ai_template_runner.providers.post_json')
@@ -434,6 +511,9 @@ class TestBuildMemory(TestCase):
         self.assertEqual(collection.max_chars, 2048)
         self.assertEqual(collection.min_score, 0.0)
         self.assertFalse(collection.citations)
+        self.assertEqual(collection.search, 'vector')
+        self.assertEqual(collection.fusion, 'rrf')
+        self.assertEqual(collection.rrf_k, 60)
 
     def test_memory_settings_flow_into_the_collections(self):
         memory = build_memory({
@@ -566,6 +646,72 @@ class TestBuildMemory(TestCase):
             })
 
         self.assertIn('citations', str(err.exception))
+
+    def test_retrieval_settings_are_inheritable_and_overridable(self):
+        memory = build_memory({
+            'base_url': 'http://localhost:8080/v1/embeddings',
+            'model': 'emb-test',
+            'search': 'hybrid',
+            'fusion': 'rrf',
+            'rrf_k': 30,
+            'a': {'search': 'keyword'},
+            'b': {},
+        })
+
+        self.assertEqual(memory.collections['a'].search, 'keyword')
+        self.assertEqual(memory.collections['a'].rrf_k, 30)
+        self.assertEqual(memory.collections['b'].search, 'hybrid')
+        self.assertEqual(memory.collections['b'].fusion, 'rrf')
+        self.assertEqual(memory.collections['b'].rrf_k, 30)
+
+    def test_search_mode_must_be_a_known_mode(self):
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8080/v1/embeddings',
+                'model': 'emb-test',
+                'notes': {'search': 'semantic'},
+            })
+
+        self.assertIn('search', str(err.exception))
+
+    def test_fusion_must_be_a_known_fusion(self):
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8080/v1/embeddings',
+                'model': 'emb-test',
+                'notes': {'fusion': 'weighted'},
+            })
+
+        self.assertIn('fusion', str(err.exception))
+
+    def test_rrf_k_must_be_a_positive_integer(self):
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8080/v1/embeddings',
+                'model': 'emb-test',
+                'notes': {'rrf_k': 0},
+            })
+
+        self.assertIn('rrf_k', str(err.exception))
+
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8080/v1/embeddings',
+                'model': 'emb-test',
+                'notes': {'rrf_k': 'many'},
+            })
+
+        self.assertIn('rrf_k', str(err.exception))
+
+    def test_retrieval_settings_cannot_name_a_collection(self):
+        with self.assertRaises(ValueError) as err:
+            build_memory({
+                'base_url': 'http://localhost:8080/v1/embeddings',
+                'model': 'emb-test',
+                'search': {},
+            })
+
+        self.assertIn('search', str(err.exception))
 
 
 class TestMemoryResolution(TestCase):
@@ -1245,6 +1391,279 @@ class TestMemorySession(TestCase):
             query_index(db, 'notes', 'BRAVO please')
 
         self.assertIn('no manifest', str(err.exception))
+
+
+class TestFtsQuery(TestCase):
+    def test_diacritics_and_case_fold_to_ascii_terms(self):
+        self.assertEqual(fts_query('Água CAIXA'), '"agua" OR "caixa"')
+
+    def test_punctuation_splits_terms_and_alnum_runs_stay_whole(self):
+        self.assertEqual(fts_query("v1.2 runner's!"), '"v1" OR "2" OR "runner" OR "s"')
+
+    def test_repeated_terms_collapse_to_one(self):
+        self.assertEqual(fts_query('runner RUNNER runner'), '"runner"')
+
+    def test_first_appearance_order_is_preserved(self):
+        self.assertEqual(fts_query('beta alpha beta'), '"beta" OR "alpha"')
+
+    def test_text_without_terms_yields_an_empty_query(self):
+        self.assertEqual(fts_query(''), '')
+        self.assertEqual(fts_query('!!! ... ???'), '')
+
+    def test_diacritic_only_words_still_produce_terms(self):
+        self.assertEqual(fts_query('ação—ção'), '"acao" OR "cao"')
+
+
+class TestFingerprintParams(TestCase):
+    def test_retrieval_settings_do_not_force_a_rebuild(self):
+        embedder = make_embedder()
+        base = MemoryCollection(name='notes', source=NOTES_FILE)
+
+        self.assertEqual(
+            fingerprint_params(base, embedder),
+            fingerprint_params(
+                MemoryCollection(
+                    name='notes',
+                    source=NOTES_FILE,
+                    search='hybrid',
+                    fusion='rrf',
+                    rrf_k=30,
+                ),
+                embedder,
+            ),
+        )
+
+        self.assertNotIn('search', fingerprint_params(base, embedder))
+        self.assertNotIn('fusion', fingerprint_params(base, embedder))
+        self.assertNotIn('rrf_k', fingerprint_params(base, embedder))
+
+
+class TestFuseRankings(TestCase):
+    def hit(self, source: str, idx: int) -> RetrievalHit:
+        return RetrievalHit(1.0, source, idx, 1, 1, f'{source}#{idx}')
+
+    def test_fusion_sums_reciprocal_ranks_across_legs(self):
+        rankings = [
+            [self.hit('a.md', 0), self.hit('a.md', 1)],
+            [self.hit('a.md', 1), self.hit('b.md', 0)],
+        ]
+
+        fused = fuse_rankings(rankings, rrf_k=60)
+
+        self.assertEqual([(hit.source, hit.idx) for hit in fused],
+                         [('a.md', 1), ('a.md', 0), ('b.md', 0)])
+
+        # a.md#1 is rank 1 in leg two and rank 2 in leg one
+        self.assertAlmostEqual(fused[0].score, 1 / 61 + 1 / 62)
+        self.assertAlmostEqual(fused[1].score, 1 / 61)
+        self.assertAlmostEqual(fused[2].score, 1 / 62)
+
+    def test_empty_rankings_fuse_to_no_hits(self):
+        self.assertEqual(fuse_rankings([], rrf_k=60), [])
+        self.assertEqual(fuse_rankings([[]], rrf_k=60), [])
+
+    def test_ranks_start_at_one_and_k_shifts_the_scores(self):
+        rankings = [[self.hit('a.md', 0)]]
+
+        fused = fuse_rankings(rankings, rrf_k=1)
+
+        self.assertAlmostEqual(fused[0].score, 1 / 2)
+
+
+class TestKeywordSearch(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make_store(self, name: str = 'keyword.db') -> MemoryStore:
+        store = MemoryStore(self.root / name)
+        self.addCleanup(store.close)
+        return store
+
+    def test_keyword_hits_rank_bm25_best_first(self):
+        store = self.make_store()
+        store.reset('fingerprint-keyword')
+        store.insert([
+            ('a.md', 0, 'runner template runs templates offline on the phone', 1, 1, [1.0, 0.0]),
+            ('a.md', 1, 'runner', 2, 2, [0.0, 1.0]),
+            ('b.md', 0, 'nothing relevant here at all', 3, 3, [1.0, 1.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='keyword'),
+        )
+
+        self.assertEqual([(hit.source, hit.idx) for hit in hits],
+                         [('a.md', 1), ('a.md', 0)])
+        self.assertTrue(all(hit.score > 0 for hit in hits))
+        self.assertGreater(hits[0].score, hits[1].score)
+
+    def test_keyword_query_without_terms_returns_no_hits(self):
+        store = self.make_store('keyword-empty.db')
+        store.reset('fingerprint-keyword-empty')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            '!!!',
+            MemoryCollection(name='notes', search='keyword'),
+        )
+
+        self.assertEqual(hits, [])
+
+    def test_keyword_search_ignores_min_score(self):
+        store = self.make_store('keyword-min.db')
+        store.reset('fingerprint-keyword-min')
+        store.insert([
+            ('a.md', 0, 'the runner works', 1, 1, [0.0, 1.0]),
+            ('b.md', 0, 'alpha beta', 2, 2, [1.0, 0.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='keyword', min_score=0.5),
+        )
+
+        self.assertEqual([(hit.source, hit.idx) for hit in hits], [('a.md', 0)])
+
+
+class TestHybridSearch(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make_store(self, name: str = 'hybrid.db') -> MemoryStore:
+        store = MemoryStore(self.root / name)
+        self.addCleanup(store.close)
+        return store
+
+    def test_hybrid_fuses_both_rankings_with_rrf(self):
+        store = self.make_store()
+        store.reset('fingerprint-hybrid')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+            ('a.md', 1, 'runner again', 2, 2, [0.9, 0.1]),
+            ('b.md', 0, 'other text', 3, 3, [0.0, 1.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='hybrid', top_k=3),
+        )
+
+        self.assertEqual([(hit.source, hit.idx) for hit in hits],
+                         [('a.md', 0), ('a.md', 1), ('b.md', 0)])
+
+        # a.md idx 0 is rank 1 in both legs; idx 1 rank 2 in both;
+        # b.md only matches the vector leg (rank 3)
+        self.assertAlmostEqual(hits[0].score, 1 / 61 + 1 / 61)
+        self.assertAlmostEqual(hits[1].score, 1 / 62 + 1 / 62)
+        self.assertAlmostEqual(hits[2].score, 1 / 63)
+
+    def test_rrf_k_changes_the_fusion_scores(self):
+        store = self.make_store('hybrid-k.db')
+        store.reset('fingerprint-hybrid-k')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+            ('b.md', 0, 'other text', 2, 2, [0.0, 1.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='hybrid', rrf_k=2),
+        )
+
+        # a.md: vector rank 1 + keyword rank 1; b.md: vector rank 2 only
+        self.assertAlmostEqual(hits[0].score, 1 / 3 + 1 / 3)
+        self.assertAlmostEqual(hits[1].score, 1 / 4)
+
+    def test_min_score_filters_only_the_vector_leg(self):
+        store = self.make_store('hybrid-min.db')
+        store.reset('fingerprint-hybrid-min')
+        store.insert([
+            ('a.md', 0, 'the runner works', 1, 1, [0.0, 1.0]),
+            ('b.md', 0, 'alpha beta', 2, 2, [1.0, 0.0]),
+        ])
+
+        vector_hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', min_score=0.5),
+        )
+        self.assertEqual([(hit.source, hit.idx) for hit in vector_hits],
+                         [('b.md', 0)])
+
+        keyword_hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='keyword', min_score=0.5),
+        )
+        self.assertEqual([(hit.source, hit.idx) for hit in keyword_hits],
+                         [('a.md', 0)])
+
+        hybrid_hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='hybrid', min_score=0.5),
+        )
+        self.assertEqual([(hit.source, hit.idx) for hit in hybrid_hits],
+                         [('a.md', 0), ('b.md', 0)])
+
+    def test_top_k_applies_after_the_fusion(self):
+        store = self.make_store('hybrid-topk.db')
+        store.reset('fingerprint-hybrid-topk')
+        store.insert([
+            ('a.md', 0, 'runner note', 1, 1, [1.0, 0.0]),
+            ('a.md', 1, 'runner again', 2, 2, [0.9, 0.1]),
+            ('b.md', 0, 'other text', 3, 3, [0.0, 1.0]),
+        ])
+
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='hybrid', top_k=2),
+        )
+
+        self.assertEqual([(hit.source, hit.idx) for hit in hits],
+                         [('a.md', 0), ('a.md', 1)])
+
+    def test_hybrid_ties_break_by_source_and_idx(self):
+        store = self.make_store('hybrid-tie.db')
+        store.reset('fingerprint-hybrid-tie')
+        store.insert([
+            ('a.md', 0, 'runner x', 1, 1, [0.9, 0.1]),
+            ('b.md', 0, 'runner y z w longer', 2, 2, [1.0, 0.0]),
+        ])
+
+        # a.md: vector rank 2 + keyword rank 1; b.md: vector rank 1 +
+        # keyword rank 2 — same RRF score, so (source, idx) decides
+        hits = search(
+            store,
+            [1.0, 0.0],
+            'runner',
+            MemoryCollection(name='notes', search='hybrid'),
+        )
+
+        self.assertEqual([(hit.source, hit.idx) for hit in hits],
+                         [('a.md', 0), ('b.md', 0)])
 
 
 class TestProcessPromptMemory(TestCase):
