@@ -62,6 +62,7 @@ ait run examples/features/full.md "What is Python?" --quiet
 ait run examples/features/full.md "What is Python?" --verbose
 ait run examples/features/full.md "What is Python?" --print-prompt
 ait run examples/features/full.md "What is Python?" --print-prompt --verbose
+ait memory notes notes/memory.db "how does the runner work?"   # query an existing [memory] index
 ait run examples/simulation/conventional-commits/feat.md --test
 ait run "examples/features/*.md"                      # batch: quoted glob runs every template
 ait run examples/features/args.md first second        # positional args fill {1}, {2}...
@@ -172,6 +173,7 @@ batch_size = 16               # texts per /v1/embeddings request
 top_k = 4                     # chunks returned per retrieval
 max_chars = 2048              # injected context budget
 min_score = 0.0               # minimum relevance filter; 0 keeps it predictable
+citations = false             # true prefixes each chunk with [source:line-line]
 
 [memory.extras]               # extra payload for the endpoint, like [provider.extras]
 
@@ -207,6 +209,18 @@ How the retrieval works:
   Ollama, LM Studio, ...). It can share the same host and port as `[provider]` — for example a
   router serving `/v1/chat/completions` and `/v1/embeddings` on one port. See
   [`examples/features/memory.md`](examples/features/memory.md).
+- **Citations:** with `citations = false` (the default) the prompt gets the plain chunk text.
+  With `citations = true` each chunk is prefixed by `[source:start-end]` using 1-indexed line
+  ranges (a chunk spanning several paragraphs reports the first-to-last line range; a
+  windowed chunk keeps its paragraph range). The score never enters the prompt. See
+  [`examples/features/memory-citations.md`](examples/features/memory-citations.md).
+- **Inspecting an index without a template:** `ait memory <collection> <db> <query>` embeds the
+  query and runs the same retrieval pipeline as `{memory.<collection>}`, printing each hit as
+  `#N score=...  source:start-end` plus its text. The embedder and retrieval settings come from
+  the manifest stored in the sqlite index by the last `ait run`; a missing manifest or a stale
+  index (sources/index parameters changed) fails with a message telling you to run the template
+  to rebuild. `--verbose` shows the same hits with score and line range during a normal run,
+  without changing the prompt.
 
 Chunk behavior in practice, measured with real notes and a MiniLM-class
 embedding model (single-run evidence, phone CPU):

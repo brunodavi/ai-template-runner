@@ -22,7 +22,7 @@ by executable examples in [`examples/features/`](../examples/features/).
 
 ```
 src/ai_template_runner/
-├── cli.py            # argparse entrypoint: run -q -v -t --print-prompt; ties the pipeline together
+├── cli.py            # argparse entrypoint: run -q -v -t --print-prompt and memory <name> <db> <query>; ties the pipeline together
 ├── processor.py      # parse, extends inheritance, interpolation, validation guard
 ├── command.py        # lazy shell commands behind {cmd.*} placeholders
 ├── slots.py          # run-slot interpolation shared by [memory] query and [cmd] values
@@ -143,7 +143,7 @@ logs never carry prompt or response content. A rebuilt `[memory]` index logs
 `indexing <collection>: N file(s), M chunk(s) ... done` at INFO; an up-to-date
 index logs at DEBUG only. `--verbose` opts into DEBUG diagnostics: raw TOML,
 `[cmd]` raw/interpolated command plus exit code and stdout/stderr,
-`[memory]` query and retrieved chunks (score/source/index), and the provider
+`[memory]` query and retrieved chunks (score/source/line range), and the provider
 payload. `--print-prompt` reuses those diagnostics with `--verbose` while
 skipping the chat request; it is rejected with `--quiet` and `--test`.
 
@@ -163,16 +163,27 @@ prompts share one retrieval. The engine is stdlib-only — embedding requests go
 through `providers.post_json`, cosine similarity is plain math and the index
 is sqlite3 — so the zero-dependency constraint survives.
 
-Two decisions matter:
+Three decisions matter:
 
+- **Retrieval returns structured hits; rendering is separate.** `memory.py::search_hits`
+  ranks, filters and budgets `RetrievalHit` values (`score`, `source`, `idx`,
+  `line_start`, `line_end`, `text`). `render_context` produces the prompt context
+  (plain by default, `citations = true` prefixes `[source:line-line]`, never the
+  score), while `--verbose` and `ait memory` use `format_hits` for the same score,
+  source, line range and text. New search strategies only need to produce the same
+  ranked hit list.
 - **The index rebuilds itself by fingerprint, not by command.** The sqlite
   file stores a sha256 of the sorted source bytes plus a canonical JSON of the
   parameters that shape embeddings (`model`, `chunk_size`, `chunk_overlap`,
-  `extras`). A run whose fingerprint misses (new notes, edited notes, changed
-  chunking, different embedding model) re-embeds everything; a hit skips
-  straight to the query embedding. Retrieval-only settings (`top_k`,
-  `min_score`, `max_chars`, `batch_size`) deliberately stay out of it. This
-  is why no `ait memory` command is required to keep the index fresh.
+  `extras`) and the schema version. A run whose fingerprint misses (new notes,
+  edited notes, changed chunking, different embedding model or schema) re-embeds
+  everything; a hit skips straight to the query embedding. Retrieval-only
+  settings (`top_k`, `min_score`, `max_chars`, `batch_size`, `citations`)
+  deliberately stay out of it. Every run also refreshes a `manifest` in the
+  `meta` table (embedder connection, collection settings, source files and the
+  template root); `ait memory <name> <db> <query>` reads that manifest to run the
+  same retrieval without a template and errors clearly when the manifest is
+  missing or the sources/parameters changed.
 - **Bad memory configs fail at load time, before tokens are spent.**
   `processor.py::process_template` promotes `[memory]` (required embedder
   same way as `[provider]`, at least one collection, no unknown keys) and

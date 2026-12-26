@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- RAG retrieval hits now carry 1-indexed file line ranges in the sqlite schema (with a schema
+  version in the fingerprint, so old indexes rebuild automatically). `[memory.<name>] citations = true`
+  prefixes injected chunks with `[source:start-end]`; the default prompt stays plain and never includes scores.
+- `ait memory <name> <db> <query>` queries an existing `[memory]` index without a template, using the
+  manifest stored in the index, and prints ranked hits with `#N score=...  source:start-end` plus text;
+  missing manifests and stale indexes fail with a clear rebuild hint.
+- `--verbose` chunk diagnostics show the source line range and score (`#1 score=... source:start-end`).
+
 ## [1.11.0] - 2026-12-26
 
 ### Added
