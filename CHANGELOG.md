@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `search = 'vector' | 'keyword' | 'hybrid'` on `[memory]` / `[memory.<name>]`: `keyword` adds a
+  zero-dependency lexical leg (SQLite FTS5, BM25 scoring) that matches exact terms the vector leg
+  misses; `hybrid` runs both legs and merges the rankings with reciprocal rank fusion
+  (`fusion = 'rrf'`, constant `rrf_k = 60`). The schema bump rebuilds existing indexes
+  automatically, and the retrieval knobs stay outside the index fingerprint — retuning never
+  re-embeds. New example: [`examples/features/memory-hybrid.md`](examples/features/memory-hybrid.md).
+- Memory queries whose embedding dimensionality does not match the stored index are rejected with
+  a clear "delete the index and run again" error instead of silently comparing vectors of
+  incompatible lengths (the fingerprint covers the model name but not `base_url`).
+
+### Fixed
+
+- FTS5 query builder hardening: English stopwords are filtered out (a query made only of
+  stopwords keeps its terms), the input is capped at 4 KiB on a UTF-8 boundary, NUL characters
+  fold to spaces, and a non-empty query with no searchable terms at all (CJK/Cyrillic/Greek)
+  logs a warning pointing at `search = 'vector'` instead of silently matching nothing.
+- `embed_texts` returns embeddings in request order (sorted by the OpenAI `index` field) even
+  when the server answers out of order.
+- `MemoryStore.reset()` defers the fingerprint write to `insert()`, so a crash between reset and
+  insert no longer leaves an orphan fingerprint over an empty index.
+- `search()` raises `ValueError` for an unknown mode instead of silently falling back to hybrid.
+
 ## [1.12.0] - 2026-12-26
 
 ### Added

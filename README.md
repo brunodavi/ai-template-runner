@@ -202,6 +202,11 @@ How the retrieval works:
 - The index is a local sqlite3 file gated by a fingerprint (sha256 of the sources plus the
   chunking/model parameters). `ait run` itself rebuilds the index when the notes or the
   parameters change — no separate update command needed.
+- **Dimension mismatch guard:** `base_url` is not part of the fingerprint, so pointing a
+  collection at a different embeddings endpoint (one whose model outputs a different number
+  of dimensions) does not trigger a rebuild — retrieval instead raises a clear error telling
+  you to delete the index and run again, rather than silently comparing vectors of
+  incompatible lengths.
 - The collection `query` interpolates the same slots as the prompts (`{question}`, `{0}`,
   `{1}...`) before embedding, and the result places like a `Smart` value: `{memory.notes:strip}`
   and `{memory.notes[:500]}` work like any other placeholder.
@@ -221,12 +226,24 @@ How the retrieval works:
 - **Search modes:** `search = 'vector'` (the default) ranks chunks by cosine similarity with
   the query embedding. `search = 'keyword'` adds a zero-dependency lexical leg: the index
   keeps an FTS5 table (sqlite3 native, BM25 scoring) and the query terms are normalized
-  (case/diacritics folded, punctuation split, duplicates collapsed) before matching.
+  (case/diacritics folded, punctuation split, duplicates collapsed) before matching. The
+  query text is also bounded — capped at 4 KiB on a UTF-8 boundary, NUL folded to a space —
+  and English function words (`the`, `how`, `what`…) are filtered out so they cannot drag
+  BM25 toward chunks that merely repeat them; a query that is only stopwords keeps its
+  terms, and one with no searchable terms at all (say, CJK or Cyrillic, where no `[a-z0-9]`
+  run survives the fold) logs a warning and matches nothing.
   `search = 'hybrid'` runs both legs and merges the rankings with reciprocal rank fusion
   (`fusion = 'rrf'`, the only fusion): each leg contributes `1 / (rrf_k + rank)` per chunk,
   ranks start at 1, and `top_k`/`max_chars` apply to the fused list. `min_score` only filters
   the vector leg — keyword and fused ranks have no comparable score scale. See
   [`examples/features/memory-hybrid.md`](examples/features/memory-hybrid.md).
+- **Choosing a mode:** `vector` is the strongest single leg on conversational queries over
+  coherent corpora and stays the default. `keyword` wins where exact terms matter (names,
+  flags, identifiers). `hybrid` trades a little average quality for coverage of both
+  failure profiles: on the 44-query retrieval eval it matched vector's recall@5 (0.708 vs
+  0.720) while rescuing queries where vector alone ranked nothing relevant — and lost
+  queries where vector was already right and the lexical leg added noise. Numbers and
+  method: [`docs/benchmarks.md`](docs/benchmarks.md#retrieval-quality-memory-search-modes).
 - **Inspecting an index without a template:** `ait memory <collection> <db> <query>` embeds the
   query and runs the same retrieval pipeline as `{memory.<collection>}`, printing each hit as
   `#N score=...  source:start-end` plus its text. The embedder and retrieval settings come from

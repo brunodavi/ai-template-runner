@@ -172,3 +172,41 @@ If you benchmark your own phone, record `model`, threads (`-t`), context, the
 `pp`/`tg` numbers and the llama.cpp build (`llama-bench` prints it), and open
 a PR — behavioral scores + hardware curves together make the capacity map much
 more useful than either alone.
+
+## Retrieval quality (memory search modes)
+
+The benchmarks above measure **model capacity**; this one measures the **tool**
+— how well the three `[memory]` search modes retrieve relevant chunks. Run on
+2026-12-26 against the project's own docs (README.md + `docs/*.md`, chunked at
+600 chars / 120 overlap → 117 chunks) with 44 hand-graded queries (TREC-style
+grades 0–3), one embedder — `text-embedding-all-minilm-l6-v2` f16, 384 dims,
+served by LM Studio — and fixed retrieval params (`top_k = 10`, no
+`min_score`). Metrics: nDCG@10 and recall@5 over the graded chunks.
+
+| mode | nDCG@10 | recall@5 |
+|---|---|---|
+| vector (default) | **0.587** | **0.720** |
+| keyword (FTS5/BM25) | 0.435 | 0.473 |
+| hybrid (RRF, equal weights) | 0.558 | 0.708 |
+
+Per query, hybrid beats vector on 14, loses on 18, ties on 12. The losses are
+RRF dilution: where the vector leg already ranks the right chunk first, a
+wrong lexical leg can drag the fused ranking down (`"How much context size do
+I need?"`: vector 0.955 → hybrid 0.439). The wins rescue vector's blind spots
+on terms it embeds poorly (`"How does the pipeline process a template?"`:
+0.000 → 0.387). Keyword alone beats vector on 12 of the 44 queries —
+exact-term queries are its home turf, but this qrel set under-represents them.
+
+Readings:
+
+- **`vector` stays the default** because on a small, cohesive, conversational
+  corpus it is the strongest single leg; `hybrid` is opt-in insurance against
+  vector's failure profiles (different recall pattern, near-equal mean), not a
+  replacement. `keyword` is the right tool when exact terms matter.
+- Equal-weight RRF fuses by *position*, not confidence — weighted RRF
+  (`rrf_weights`), chunk enrichment and MMR are tracked as follow-ups
+  (issue #35); a cross-encoder reranker waits for a server exposing
+  `/v1/rerank` (LM Studio does not yet; llama.cpp's `llama-server` does).
+- The harness and qrels are local helpers (`tmp/bench_memory.py`,
+  `tmp/qrels.py`, gitignored by design); the numbers above are a single-run
+  snapshot on one embedder, like the rest of this document.
