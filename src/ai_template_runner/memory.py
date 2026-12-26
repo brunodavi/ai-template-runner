@@ -570,6 +570,14 @@ def search_hits(
     """Rank, filter and budget the stored chunks into retrieval hits."""
     scored = []
     for source, idx, text, line_start, line_end, vector in store.all():
+        if len(vector) != len(query_vector):
+            raise ValueError(
+                f'[memory.{collection.name}] {store.path} holds '
+                f'{len(vector)}-dim vectors but this query is '
+                f'{len(query_vector)}-dim — the embedding model or '
+                f'endpoint changed; delete the index and run again to '
+                f'rebuild it'
+            )
         score = cosine(query_vector, vector)
         if score >= collection.min_score:
             scored.append(
