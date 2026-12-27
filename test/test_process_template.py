@@ -366,6 +366,38 @@ class TestProcessTemplate(TestCase):
         })
         self.assertEqual(template.user_prompt, 'prompt')
 
+    def test_template_provider_timeout_is_accepted(self):
+        template = process_template(FakePath([
+            '```toml',
+            '[provider]',
+            'base_url = "http://localhost:8080"',
+            'model = "test-model"',
+            'timeout = 600',
+            '```',
+            '',
+            'prompt',
+        ]))
+
+        self.assertEqual(template.provider.timeout, 600)
+
+    def test_template_provider_timeout_invalid_fails_on_load(self):
+        for value in ('0', '-5', '"x"', 'true'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r'\[provider\] timeout must be a positive integer',
+                ):
+                    process_template(FakePath([
+                        '```toml',
+                        '[provider]',
+                        'base_url = "http://localhost:8080"',
+                        'model = "test-model"',
+                        f'timeout = {value}',
+                        '```',
+                        '',
+                        'prompt',
+                    ]))
+
     def test_template_text_contains_string_is_accepted(self):
         template = process_template(FakePath([
             '```toml',

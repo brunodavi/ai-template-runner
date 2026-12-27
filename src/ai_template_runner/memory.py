@@ -174,8 +174,8 @@ def fingerprint_params(collection: MemoryCollection, embedder: MemoryEmbedder) -
     """The parameters that decide whether the index must be rebuilt.
 
     Retrieval-only settings (top_k, min_score, max_chars, batch_size,
-    search, fusion, rrf_k) are deliberately absent: they do not require
-    re-embedding anything.
+    search, fusion, rrf_k, timeout) are deliberately absent: they do not
+    require re-embedding anything.
     """
     return {
         'schema': SCHEMA_VERSION,
@@ -394,6 +394,7 @@ SETTING_KEYS = (
     'search',
     'fusion',
     'rrf_k',
+    'timeout',
 )
 
 MEMORY_KEYS = set(SETTING_KEYS) | {'base_url', 'model', 'extras'}
@@ -405,6 +406,7 @@ INTEGER_KEYS = (
     'top_k',
     'max_chars',
     'rrf_k',
+    'timeout',
 )
 
 
@@ -592,6 +594,7 @@ def embed_texts(
         embedder: MemoryEmbedder,
         texts: list[str],
         batch_size: int = 16,
+        timeout: int = 180,
     ) -> list[list[float]]:
     """Embed every text through the OpenAI-style /v1/embeddings endpoint."""
     vectors = []
@@ -605,6 +608,7 @@ def embed_texts(
                 'input': batch,
                 **embedder.extras,
             },
+            timeout=timeout,
         )
 
         data = response.get('data') if isinstance(response, dict) else None
@@ -940,7 +944,9 @@ def query_index(
                 'to rebuild)'
             )
 
-        query_vector = embed_texts(embedder, [query_text])[0]
+        query_vector = embed_texts(
+            embedder, [query_text], timeout=collection.timeout,
+        )[0]
         hits = search(store, query_vector, query_text, collection)
         root = manifest.get('root')
 
@@ -1013,6 +1019,7 @@ class MemorySession:
                     self._memory.embedder,
                     [text for _, _, text, _, _ in rows],
                     collection.batch_size,
+                    timeout=collection.timeout,
                 )
 
                 store.reset(reference)
@@ -1042,7 +1049,10 @@ class MemorySession:
             ))
 
             query_text = self._interpolate_query(collection)
-            query_vector = embed_texts(self._memory.embedder, [query_text])[0]
+            query_vector = embed_texts(
+                self._memory.embedder, [query_text],
+                timeout=collection.timeout,
+            )[0]
 
             hits = self._search(store, query_vector, query_text, collection)
             return render_context(hits, collection, root)

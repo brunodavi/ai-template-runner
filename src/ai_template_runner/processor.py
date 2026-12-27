@@ -167,6 +167,12 @@ def process_template(template_path: Path) -> Template:
              "Provider 'base_url' and 'model' are required"
         )
 
+    timeout = provider_config.get('timeout', 180)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+        raise ValueError(
+            f'[provider] timeout must be a positive integer, got {timeout!r}'
+        )
+
     if TEXT_CONTAINS_KEY in test_config:
         normalize_text_contains(test_config[TEXT_CONTAINS_KEY])
 

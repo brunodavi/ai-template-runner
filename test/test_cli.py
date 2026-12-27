@@ -36,7 +36,7 @@ def memory_vectors(text: str) -> list[float]:
     raise ValueError(f'unexpected embedding request: {text!r}')
 
 
-def memory_post_json(url, payload):
+def memory_post_json(url, payload, timeout=180):
     """Two-stage dispatcher: 'input' payloads are embeddings, the rest is chat."""
     if 'input' in payload:
         return {
@@ -376,6 +376,20 @@ class TestCliRunWithTests(TestCase):
 
         self.assertIn('PASS type', stderr.getvalue())
         self.assertIn('{"type": "feat"}', stdout.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_text_contains_example_string_fragment_passes(self, mock_post_json: MagicMock):
+        mock_post_json.return_value = make_post_json(
+            'feat: add health check endpoint',
+        )
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('text-contains'), '--test'])
+
+        self.assertIn('PASS text_contains', stderr.getvalue())
+        self.assertIn('feat: add health check endpoint', stdout.getvalue())
 
     @patch('src.ai_template_runner.providers.post_json')
     def test_failing_checks_exit_with_code_1(self, mock_post_json: MagicMock):
@@ -792,7 +806,10 @@ class TestCliRunTemplates(TestCase):
 
 def remove_generated_memory_dbs():
     """Delete the memory indexes generated in place by the example suite."""
-    for name in ('memory.db', 'memory-citations.db', 'memory-hybrid.db'):
+    for name in (
+        'memory.db', 'memory-citations.db', 'memory-hybrid.db',
+        'memory-timeout.db',
+    ):
         (ROOT / 'examples' / 'features' / name).unlink(missing_ok=True)
 
 
@@ -835,6 +852,27 @@ class TestCliMemory(TestCase):
         self.assertIn('offline runner', prompt)
         self.assertIn('RECALL fact', prompt)
         self.assertLess(prompt.index('RECALL fact'), prompt.index('NOTE fact'))
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_timeout_example_applies_timeout_to_every_request(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.side_effect = memory_post_json
+
+        output = StringIO()
+
+        with redirect_stdout(output), redirect_stderr(StringIO()):
+            cli(['run', get_template('timeout'), 'offline runner'])
+
+        # chunk batch + query embedding + chat, all with the example's
+        # [provider] / [memory] timeout = 600
+        self.assertEqual(mock_post_json.call_count, 3)
+        for call in mock_post_json.call_args_list:
+            self.assertEqual(call.kwargs['timeout'], 600)
+
+        prompt = mock_post_json.call_args_list[2].args[1]['messages'][1]['content']
+        self.assertIn('RECALL fact', prompt)
 
     @patch('src.ai_template_runner.providers.post_json')
     def test_memory_hybrid_example_fuses_without_extra_http_calls(

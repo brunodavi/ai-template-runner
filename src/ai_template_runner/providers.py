@@ -1,5 +1,6 @@
 import json
 import logging
+import urllib.error
 import urllib.request
 
 from .models.provider import Provider
@@ -7,15 +8,26 @@ from .models.provider import Provider
 logger = logging.getLogger(__name__)
 
 
-def post_json(url, payload):
+def post_json(url, payload, timeout=180):
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         url,
         data=data,
         headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=180) as response:
-        return json.loads(response.read())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.loads(response.read())
+    except TimeoutError:
+        raise ValueError(
+            f'request to {url} timed out after {timeout}s'
+        ) from None
+    except urllib.error.URLError as err:
+        if isinstance(err.reason, TimeoutError) or 'timed out' in str(err.reason).lower():
+            raise ValueError(
+                f'request to {url} timed out after {timeout}s'
+            ) from None
+        raise
 
 
 def build_payload(
@@ -61,4 +73,5 @@ def llamacpp(
     return post_json(
         provider.base_url,
         build_payload(provider, user_prompt, system_prompt),
+        timeout=provider.timeout,
     )

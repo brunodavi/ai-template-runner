@@ -45,6 +45,7 @@ class MemoryCollection:
     search: str = 'vector'
     fusion: str = 'rrf'
     rrf_k: int = 60
+    timeout: int = 180
 
 
 @dataclass

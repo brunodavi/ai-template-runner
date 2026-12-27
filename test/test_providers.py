@@ -1,7 +1,8 @@
 from unittest import TestCase
+from unittest.mock import MagicMock, patch
 
 from src.ai_template_runner.models.provider import Provider
-from src.ai_template_runner.providers import build_payload
+from src.ai_template_runner.providers import build_payload, llamacpp, post_json
 
 
 class TestBuildPayload(TestCase):
@@ -44,3 +45,55 @@ class TestBuildPayload(TestCase):
             'typical_p': 1.0,
             'repeat_last_n': 64,
         })
+
+
+class TestPostJsonTimeout(TestCase):
+    @patch('src.ai_template_runner.providers.urllib.request.urlopen')
+    def test_post_json_passes_timeout_to_urlopen(self, mock_urlopen):
+        response = MagicMock()
+        response.read.return_value = b'{"ok": true}'
+        mock_urlopen.return_value.__enter__.return_value = response
+
+        result = post_json('http://localhost:8080/v1/chat/completions', {}, timeout=600)
+
+        self.assertEqual(result, {'ok': True})
+        self.assertEqual(mock_urlopen.call_args.kwargs['timeout'], 600)
+
+    @patch('src.ai_template_runner.providers.urllib.request.urlopen')
+    def test_post_json_default_timeout_is_180(self, mock_urlopen):
+        response = MagicMock()
+        response.read.return_value = b'{}'
+        mock_urlopen.return_value.__enter__.return_value = response
+
+        post_json('http://localhost:8080/v1/chat/completions', {})
+
+        self.assertEqual(mock_urlopen.call_args.kwargs['timeout'], 180)
+
+    @patch('src.ai_template_runner.providers.urllib.request.urlopen')
+    def test_post_json_timeout_error_names_endpoint_and_seconds(self, mock_urlopen):
+        mock_urlopen.side_effect = TimeoutError('timed out')
+
+        with self.assertRaisesRegex(ValueError, 'timed out after 1s') as err:
+            post_json('http://localhost:8080/v1/chat/completions', {}, timeout=1)
+
+        self.assertIn('http://localhost:8080/v1/chat/completions', str(err.exception))
+
+    @patch('src.ai_template_runner.providers.post_json')
+    def test_llamacpp_uses_provider_timeout(self, mock_post_json):
+        provider = Provider(
+            base_url='http://localhost:8080/v1/chat/completions',
+            model='test-model',
+            timeout=600,
+        )
+
+        llamacpp(provider, 'user prompt')
+
+        self.assertEqual(mock_post_json.call_args.kwargs['timeout'], 600)
+
+    def test_provider_default_timeout_is_180(self):
+        provider = Provider(
+            base_url='http://localhost:8080/v1/chat/completions',
+            model='test-model',
+        )
+
+        self.assertEqual(provider.timeout, 180)

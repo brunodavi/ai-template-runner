@@ -65,7 +65,7 @@ def vectors_for_text(text: str) -> list[float]:
     raise ValueError(f'unexpected embedding request: {text!r}')
 
 
-def fake_post_json(url, payload):
+def fake_post_json(url, payload, timeout=180):
     """OpenAI-ish dispatcher: 'input' means embeddings, otherwise chat."""
     if 'input' in payload:
         return {
@@ -459,9 +459,17 @@ class TestEmbedTexts(TestCase):
         self.assertEqual(payload['dimensions'], 2)
 
     @patch('src.ai_template_runner.providers.post_json')
+    def test_embed_texts_passes_timeout_to_post_json(self, mock_post_json):
+        mock_post_json.return_value = {'data': [{'embedding': [0.1, 0.2]}]}
+
+        embed_texts(make_embedder(), ['one'], timeout=600)
+
+        self.assertEqual(mock_post_json.call_args.kwargs['timeout'], 600)
+
+    @patch('src.ai_template_runner.providers.post_json')
     def test_batches_texts_by_batch_size(self, mock_post_json):
         mock_post_json.side_effect = (
-            lambda url, payload: {
+            lambda url, payload, timeout=180: {
                 'data': [
                     {'embedding': [0.1, 0.2]} for _ in payload['input']
                 ]
@@ -522,6 +530,49 @@ class TestBuildMemory(TestCase):
         self.assertEqual(collection.search, 'vector')
         self.assertEqual(collection.fusion, 'rrf')
         self.assertEqual(collection.rrf_k, 60)
+
+    def test_timeout_defaults_inherits_and_overrides_per_collection(self):
+        memory = build_memory({
+            'base_url': 'http://localhost:8080/v1/embeddings',
+            'model': 'emb-test',
+            'timeout': 600,
+            'notes': {},
+            'fast': {'timeout': 30},
+        })
+
+        self.assertEqual(memory.collections['notes'].timeout, 600)
+        self.assertEqual(memory.collections['fast'].timeout, 30)
+
+        default = build_memory({
+            'base_url': 'http://localhost:8080/v1/embeddings',
+            'model': 'emb-test',
+            'notes': {},
+        })
+        self.assertEqual(default.collections['notes'].timeout, 180)
+
+    def test_timeout_invalid_fails_on_load(self):
+        for value in (0, -5, 'x', True):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    'timeout must be a positive integer',
+                ):
+                    build_memory({
+                        'base_url': 'http://localhost:8080/v1/embeddings',
+                        'model': 'emb-test',
+                        'timeout': value,
+                        'notes': {},
+                    })
+
+    def test_timeout_does_not_change_the_fingerprint(self):
+        embedder = make_embedder()
+        slow = MemoryCollection(name='notes', timeout=600)
+        fast = MemoryCollection(name='notes', timeout=30)
+
+        self.assertEqual(
+            fingerprint_params(slow, embedder),
+            fingerprint_params(fast, embedder),
+        )
 
     def test_memory_settings_flow_into_the_collections(self):
         memory = build_memory({
@@ -1123,7 +1174,7 @@ class TestMemorySession(TestCase):
         )
         return memory_session.notes
 
-    def any_post_json(self, url, payload):
+    def any_post_json(self, url, payload, timeout=180):
         """Neutral driver: every text embeds to the same vector."""
         if 'input' in payload:
             return {

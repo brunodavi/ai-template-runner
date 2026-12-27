@@ -153,6 +153,8 @@ The provider supports these generation parameters:
 - `extras`: passes additional parameters to the API, such as llama.cpp-specific options.
 
 `base_url` and `model` are required. Parameter support depends on the API and model server being used.
+`timeout` (seconds, default `180`) caps how long a provider request may take; it must be a positive
+integer, and a timeout error names the endpoint and the seconds waited.
 
 A template can ground its answers in local notes with a `[memory]` table. It declares an embeddings
 endpoint (like `[provider]`) plus one named collection per `[memory.<name>]` table; each collection
@@ -178,6 +180,7 @@ citations = false             # true prefixes each chunk with [source:line-line]
 search = 'vector'             # 'vector' | 'keyword' | 'hybrid' retrieval mode
 fusion = 'rrf'                # how the hybrid mode merges both rankings
 rrf_k = 60                    # RRF constant: score = sum of 1 / (rrf_k + rank)
+timeout = 180                 # seconds per /v1/embeddings request, like [provider] timeout
 
 [memory.extras]               # extra payload for the endpoint, like [provider.extras]
 
@@ -275,7 +278,7 @@ embedding model (single-run evidence, phone CPU):
   off-topic questions produced an empty context and the chat model answered without notes.
   Keep `min_score = 0.0` (default) unless you intentionally want the quality gate.
 - **Retuning retrieval knobs never re-embeds.** `top_k`, `min_score`, `max_chars`, `search`,
-  `fusion` and `rrf_k` are outside the index fingerprint: change them freely between runs.
+  `fusion`, `rrf_k` and `timeout` are outside the index fingerprint: change them freely between runs.
   Editing the notes, the chunking parameters or the embeddings model is what triggers a rebuild.
 
 A template can inherit configuration, commands, and prompts from another template with a top-level `extends` key placed before any TOML table:

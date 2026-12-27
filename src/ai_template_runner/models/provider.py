@@ -7,6 +7,9 @@ class Provider:
     base_url: str
     model: str
 
+    # Connection
+    timeout: int = 180
+
     # Sampling
     temperature: float | None = None
     top_p: float | None = None
