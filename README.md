@@ -153,6 +153,8 @@ The provider supports these generation parameters:
 - `extras`: passes additional parameters to the API, such as llama.cpp-specific options.
 
 `base_url` and `model` are required. Parameter support depends on the API and model server being used.
+Only the parameters the template configures are sent — unset ones are omitted from the payload instead
+of going out as `null`, and an HTTP error from the endpoint shows the status and the server's response body.
 `timeout` (seconds, default `180`) caps how long a provider request may take; it must be a positive
 integer, and a timeout error names the endpoint and the seconds waited.
 

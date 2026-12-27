@@ -177,6 +177,26 @@ class TestCli(TestCase):
         self.assertIn('TESTING', output_str)
 
     @patch('src.ai_template_runner.providers.post_json')
+    def test_provider_params_example_omits_unset_params(
+        self,
+        mock_post_json: MagicMock,
+    ):
+        mock_post_json.return_value = make_post_json()
+
+        output = StringIO()
+        template = get_template('provider-params')
+
+        with redirect_stdout(output):
+            cli(['run', template, 'My Question'])
+
+        payload = mock_post_json.call_args.args[1]
+
+        self.assertEqual(payload['temperature'], 0.2)
+        for key in ('top_p', 'top_k', 'min_p', 'max_tokens', 'seed', 'stop'):
+            self.assertNotIn(key, payload)
+        self.assertIn('TESTING', output.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
     def test_cli_run_with_template_system(
         self,
         mock_post_json: MagicMock,
@@ -231,7 +251,6 @@ class TestCli(TestCase):
             'top_k',
             'min_p',
             'max_tokens',
-            'stop',
             'seed',
             'frequency_penalty',
             'presence_penalty',

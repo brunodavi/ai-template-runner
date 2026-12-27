@@ -22,6 +22,11 @@ def post_json(url, payload, timeout=180):
         raise ValueError(
             f'request to {url} timed out after {timeout}s'
         ) from None
+    except urllib.error.HTTPError as err:
+        body = err.read().decode(errors='replace')[:500]
+        raise ValueError(
+            f'request to {url} failed with HTTP {err.code}: {body}'
+        ) from None
     except urllib.error.URLError as err:
         if isinstance(err.reason, TimeoutError) or 'timed out' in str(err.reason).lower():
             raise ValueError(
@@ -36,12 +41,7 @@ def build_payload(
         system_prompt: str = '',
     ):
 
-    payload = {
-        "model": provider.model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
+    params = {
         "temperature": provider.temperature,
         "top_p": provider.top_p,
         "top_k": provider.top_k,
@@ -54,7 +54,19 @@ def build_payload(
         "frequency_penalty": provider.frequency_penalty,
         "presence_penalty": provider.presence_penalty,
         "repeat_penalty": provider.repeat_penalty,
+    }
 
+    payload = {
+        "model": provider.model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        **{
+            key: value
+            for key, value in params.items()
+            if value is not None and value != []
+        },
         "stream": False,
 
         **provider.extras,

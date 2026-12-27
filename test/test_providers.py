@@ -1,5 +1,7 @@
+from io import BytesIO
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from src.ai_template_runner.models.provider import Provider
 from src.ai_template_runner.providers import build_payload, llamacpp, post_json
@@ -97,3 +99,64 @@ class TestPostJsonTimeout(TestCase):
         )
 
         self.assertEqual(provider.timeout, 180)
+
+
+class TestPayloadOmitsUnsetParams(TestCase):
+    def test_payload_omits_none_params_and_empty_stop(self):
+        provider = Provider(
+            base_url='http://localhost:8080/v1/chat/completions',
+            model='test-model',
+        )
+
+        payload = build_payload(provider, 'user prompt')
+
+        self.assertEqual(set(payload), {'model', 'messages', 'stream'})
+
+    def test_payload_keeps_explicit_zero_values(self):
+        provider = Provider(
+            base_url='http://localhost:8080/v1/chat/completions',
+            model='test-model',
+            temperature=0.0,
+            top_k=0,
+            seed=0,
+            stop=['\n'],
+        )
+
+        payload = build_payload(provider, 'user prompt')
+
+        self.assertEqual(payload['temperature'], 0.0)
+        self.assertEqual(payload['top_k'], 0)
+        self.assertEqual(payload['seed'], 0)
+        self.assertEqual(payload['stop'], ['\n'])
+
+
+class TestPostJsonHttpError(TestCase):
+    @patch('src.ai_template_runner.providers.urllib.request.urlopen')
+    def test_http_error_shows_status_and_server_body(self, mock_urlopen):
+        mock_urlopen.side_effect = HTTPError(
+            'http://localhost:8080/v1/chat/completions',
+            400,
+            'Bad Request',
+            hdrs=None,
+            fp=BytesIO(b'{"error": "unknown parameter: top_k"}'),
+        )
+
+        with self.assertRaisesRegex(ValueError, 'HTTP 400') as err:
+            post_json('http://localhost:8080/v1/chat/completions', {})
+
+        self.assertIn('unknown parameter: top_k', str(err.exception))
+
+    @patch('src.ai_template_runner.providers.urllib.request.urlopen')
+    def test_http_error_body_is_truncated(self, mock_urlopen):
+        mock_urlopen.side_effect = HTTPError(
+            'http://localhost:8080/v1/chat/completions',
+            500,
+            'Internal Server Error',
+            hdrs=None,
+            fp=BytesIO(b'x' * 2000),
+        )
+
+        with self.assertRaises(ValueError) as err:
+            post_json('http://localhost:8080/v1/chat/completions', {})
+
+        self.assertLess(len(str(err.exception)), 700)
