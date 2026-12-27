@@ -298,7 +298,7 @@ message = 'add health check endpoint'      # exact value comparison
 "user.name" = 'Alice'                      # nested JSON path (quoted dotted key)
 
 text = 'exact raw output'                  # exact raw text comparison
-text_contains = ['GET_health']             # every fragment present in the raw text
+text_contains = ['GET_health']             # every fragment present in the raw text (a single string is one fragment)
 text_regex = '^\{'                         # regex search on the raw text
 ```
 

@@ -95,6 +95,30 @@ class TestRunChecks(TestCase):
         self.assertFalse(result.passed)
         self.assertIn('fix', result.detail)
 
+    def test_text_contains_string_is_one_atomic_fragment(self):
+        [passed] = run_checks(
+            {'text_contains': 'juros'},
+            'taxa de juros alta',
+        )
+        [failed] = run_checks(
+            {'text_contains': 'juros'},
+            'j',
+        )
+
+        self.assertTrue(passed.passed)
+        self.assertFalse(failed.passed)
+        self.assertIn("'juros'", failed.detail)
+
+    def test_text_contains_invalid_type_raises_clear_error(self):
+        for value in (42, {'fragment': 'juros'}, None, ['feat', 42]):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    'text_contains must be a list of strings '
+                    'or a single string',
+                ):
+                    run_checks({'text_contains': value}, 'feat')
+
     def test_text_regex_uses_search(self):
         [passed] = run_checks({'text_regex': r'^\{'}, '{"type": "feat"}')
         [failed] = run_checks({'text_regex': r'^\[.'}, '{"type": "feat"}')

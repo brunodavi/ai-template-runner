@@ -8,6 +8,7 @@ from .models.provider import Provider
 from .command import Command, CommandView
 from .memory import build_memory, resolve_sources, session as memory_session
 from .output import build_out, number_out_headers, Smart
+from .checks import TEXT_CONTAINS_KEY, normalize_text_contains
 
 TOML_FENCE = '```toml'
 FENCE_END = '```'
@@ -165,6 +166,9 @@ def process_template(template_path: Path) -> Template:
         raise ValueError(
              "Provider 'base_url' and 'model' are required"
         )
+
+    if TEXT_CONTAINS_KEY in test_config:
+        normalize_text_contains(test_config[TEXT_CONTAINS_KEY])
 
     has_collections = any(
         isinstance(value, dict) and key != 'extras'

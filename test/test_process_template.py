@@ -366,6 +366,38 @@ class TestProcessTemplate(TestCase):
         })
         self.assertEqual(template.user_prompt, 'prompt')
 
+    def test_template_text_contains_string_is_accepted(self):
+        template = process_template(FakePath([
+            '```toml',
+            '[provider]',
+            'base_url = "http://localhost:8080"',
+            'model = "test-model"',
+            '[test]',
+            'text_contains = "juros"',
+            '```',
+            '',
+            'prompt',
+        ]))
+
+        self.assertEqual(template.test, {'text_contains': 'juros'})
+
+    def test_template_text_contains_invalid_type_fails_on_load(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            'text_contains must be a list of strings or a single string',
+        ):
+            process_template(FakePath([
+                '```toml',
+                '[provider]',
+                'base_url = "http://localhost:8080"',
+                'model = "test-model"',
+                '[test]',
+                'text_contains = 42',
+                '```',
+                '',
+                'prompt',
+            ]))
+
     def test_template_without_out_table(self):
         template = process_template(FakePath([
             '```toml',

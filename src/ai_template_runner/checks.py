@@ -18,6 +18,24 @@ def _quoted(value) -> str:
     return f'{value!r}'
 
 
+def normalize_text_contains(value) -> list[str]:
+    """Return text_contains fragments as a list of strings.
+
+    A single string is one atomic fragment, never iterated
+    character by character. Anything else is a config error.
+    """
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(
+        isinstance(fragment, str) for fragment in value
+    ):
+        return value
+    raise ValueError(
+        '[test] text_contains must be a list of strings '
+        f'or a single string, got {value!r}'
+    )
+
+
 def _json_get(data: dict, dotted_path: str):
     current = data
     for part in dotted_path.split('.'):
@@ -72,7 +90,7 @@ def run_checks(test_config: dict, text: str) -> list[CheckResult]:
         results.append(CheckResult(TEXT_KEY, passed, detail))
 
     if TEXT_CONTAINS_KEY in test_config:
-        fragments = test_config[TEXT_CONTAINS_KEY]
+        fragments = normalize_text_contains(test_config[TEXT_CONTAINS_KEY])
         missing = [
             fragment for fragment in fragments
             if fragment not in text
