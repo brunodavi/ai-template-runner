@@ -392,6 +392,20 @@ class TestCliRunWithTests(TestCase):
         self.assertIn('feat: add health check endpoint', stdout.getvalue())
 
     @patch('src.ai_template_runner.providers.post_json')
+    def test_text_contains_example_list_fragments_pass(self, mock_post_json: MagicMock):
+        mock_post_json.return_value = make_post_json(
+            'feat: add health check endpoint',
+        )
+
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            cli(['run', get_template('text-contains-list'), '--test'])
+
+        self.assertIn('PASS text_contains', stderr.getvalue())
+        self.assertIn('feat: add health check endpoint', stdout.getvalue())
+
+    @patch('src.ai_template_runner.providers.post_json')
     def test_failing_checks_exit_with_code_1(self, mock_post_json: MagicMock):
         mock_post_json.return_value = make_post_json('TESTING')
 
