@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-27
+
+### Added
+
+- `timeout` (seconds, default `180`) on `[provider]` and `[memory]`: caps how long chat and
+  embeddings requests may take instead of the previous fixed limit. The `[memory]` value is
+  inheritable per collection (`[memory.<name>] timeout`) and stays outside the index
+  fingerprint, so retuning it never re-embeds. Invalid values fail at load with a clear error,
+  and a timeout error names the endpoint and the seconds waited. New example:
+  [`examples/features/timeout.md`](examples/features/timeout.md).
+
+### Fixed
+
+- `[test] text_contains` given as a single string is now one atomic fragment
+  (`text_contains = 'feat'` behaves like `['feat']`) instead of being iterated character by
+  character; other invalid types fail at load with a clear error. New examples:
+  [`examples/features/text-contains.md`](examples/features/text-contains.md) and
+  [`examples/features/text-contains-list.md`](examples/features/text-contains-list.md).
+- The chat payload only carries parameters the template configured: unset parameters no longer
+  go out as `null` and an empty `stop` list is omitted, while explicit zero values still do —
+  strict OpenAI-compatible endpoints no longer reject the request over parameters nobody set.
+  HTTP errors now show the status and the server response body (truncated) instead of a bare
+  urllib traceback. New example:
+  [`examples/features/provider-params.md`](examples/features/provider-params.md).
+
 ## [1.13.0] - 2026-12-26
 
 ### Added
